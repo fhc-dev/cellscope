@@ -12,23 +12,49 @@ import {
 } from 'react'
 import {
   exportFieldLogToGNetTrackTsv,
-  parseFieldDriveLog,
   type FieldDriveLog,
   type FieldSample,
 } from '../lib/fieldLogParser'
 import {
   analyzeFieldDriveLog,
   exportDiagnosticReportJson,
+  type FieldAnalysisResult,
   type RfFaultEvent,
   type RfFaultType,
 } from '../lib/rfDiagnostics'
 import {
+  createRfLogWorkerClient,
+  type RfLogExecutionMode,
+  type RfLogWorkerClient,
+} from '../lib/rfLogWorkerClient'
+import {
   SAMPLE_FIELD_TRACES,
   getSampleFieldTraceById,
 } from '../lib/sampleFieldLogs'
+import type { UrlMetric } from '../lib/urlState'
 
-type MapMetric = 'rsrp' | 'sinr' | 'dl' | 'pci'
+type MapMetric = UrlMetric
 type FaultFilter = 'all' | RfFaultType
+
+export interface FieldViewUrlState {
+  metric: MapMetric
+  fault: string | null
+  sample: number
+}
+
+export interface FieldAnalyzerProps {
+  initialMetric?: MapMetric
+  initialFault?: string | null
+  initialSample?: number | null
+  onViewStateChange?: (state: FieldViewUrlState) => void
+}
+
+interface UploadedAnalysisState {
+  log: FieldDriveLog
+  analysis: FieldAnalysisResult
+  durationMs: number
+  mode: RfLogExecutionMode
+}
 
 const PCI_PALETTE = [
   '#0284c7', // deep sky
@@ -115,23 +141,81 @@ function buildSampleTooltipHtml(s: FieldSample): string {
   return `<div class="leaflet-rf-tip"><strong>t=${s.timeS.toFixed(0)}s · PCI-${s.pci}</strong><br/>RSRP ${s.rsrpDbm.toFixed(1)} dBm${s.sinrDb !== null ? ` · SINR ${s.sinrDb.toFixed(1)} dB` : ''}${s.dlMbps !== null ? ` · ${s.dlMbps.toFixed(1)} Mbps` : ''}</div>`
 }
 
-export function FieldAnalyzer() {
+function resolveInitialFault(
+  faults: readonly RfFaultEvent[],
+  requestedFault: string | null | undefined,
+): RfFaultEvent | null {
+  if (!requestedFault) return null
+  const byId = faults.find((f) => f.id === requestedFault)
+  if (byId) return byId
+  if (/^\d+$/.test(requestedFault)) {
+    const idx = Number.parseInt(requestedFault, 10)
+    return faults[idx] ?? null
+  }
+  return null
+}
+
+function formatParseDurationMs(ms: number): string {
+  if (ms < 1) return `${ms.toFixed(1)} ms`
+  return `${Math.round(ms)} ms`
+}
+
+export function FieldAnalyzer({
+  initialMetric,
+  initialFault,
+  initialSample,
+  onViewStateChange,
+}: FieldAnalyzerProps = {}) {
+  const initialHydration = useMemo(() => {
+    const defaultLog = SAMPLE_FIELD_TRACES[0].log
+    const defaultAnalysis = analyzeFieldDriveLog(defaultLog)
+    const matchedFault = resolveInitialFault(
+      defaultAnalysis.faults,
+      initialFault,
+    )
+    const maxIdx = Math.max(0, defaultLog.samples.length - 1)
+    let sampleIdx = 0
+    if (typeof initialSample === 'number' && Number.isInteger(initialSample)) {
+      sampleIdx = Math.max(0, Math.min(maxIdx, initialSample))
+    } else if (matchedFault) {
+      sampleIdx = Math.max(0, Math.min(maxIdx, matchedFault.startIdx))
+    }
+    return {
+      fault: matchedFault,
+      faultId: matchedFault?.id ?? null,
+      sampleIdx,
+    }
+  }, [initialFault, initialSample])
+
   const [selectedSampleId, setSelectedSampleId] = useState<string>(
     SAMPLE_FIELD_TRACES[0].id,
   )
-  const [uploadedLog, setUploadedLog] = useState<FieldDriveLog | null>(null)
+  const [uploadedResult, setUploadedResult] =
+    useState<UploadedAnalysisState | null>(null)
+  const [isParsingLog, setIsParsingLog] = useState(false)
+  const [parsingFileName, setParsingFileName] = useState<string | null>(null)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [isDragOver, setIsDragOver] = useState(false)
 
-  const [mapMetric, setMapMetric] = useState<MapMetric>('rsrp')
+  const [mapMetric, setMapMetric] = useState<MapMetric>(initialMetric ?? 'rsrp')
   const [faultFilter, setFaultFilter] = useState<FaultFilter>('all')
-  const [selectedIdx, setSelectedIdx] = useState<number>(0)
-  const [selectedFaultId, setSelectedFaultId] = useState<string | null>(null)
+  const [selectedIdx, setSelectedIdx] = useState<number>(
+    initialHydration.sampleIdx,
+  )
+  const [selectedFaultId, setSelectedFaultId] = useState<string | null>(
+    initialHydration.faultId,
+  )
 
   const [isPlaying, setIsPlaying] = useState(false)
   const [playSpeed, setPlaySpeed] = useState<number>(2)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const workerClientRef = useRef<RfLogWorkerClient | null>(null)
+  const uploadSeqRef = useRef(0)
+  const pendingInitialFaultPanRef = useRef<RfFaultEvent | null>(
+    initialHydration.fault,
+  )
+
   const mapContainerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<L.Map | null>(null)
   const canvasRendererRef = useRef<L.Canvas | null>(null)
@@ -144,13 +228,28 @@ export function FieldAnalyzer() {
   const isScrubbingRef = useRef(false)
   const [chartSize, setChartSize] = useState({ width: 760, height: 156 })
 
+  // Lazily create & cleanly dispose the Web Worker client with component lifecycle
+  useEffect(() => {
+    const client = createRfLogWorkerClient()
+    workerClientRef.current = client
+    return () => {
+      client.dispose()
+      workerClientRef.current = null
+    }
+  }, [])
+
+  const uploadedLog = uploadedResult?.log ?? null
+
   const activeLog: FieldDriveLog = useMemo(() => {
     if (uploadedLog) return uploadedLog
     return getSampleFieldTraceById(selectedSampleId).log
   }, [uploadedLog, selectedSampleId])
 
-  // Diagnostics ALWAYS run on 100% of raw samples regardless of map display downsampling
-  const analysis = useMemo(() => analyzeFieldDriveLog(activeLog), [activeLog])
+  // Diagnostics ALWAYS run on 100% of raw samples (in Web Worker for uploads, memoized for built-in presets)
+  const analysis = useMemo(() => {
+    if (uploadedResult) return uploadedResult.analysis
+    return analyzeFieldDriveLog(activeLog)
+  }, [uploadedResult, activeLog])
   const { samples } = activeLog
   const { kpis, faults } = analysis
 
@@ -172,6 +271,16 @@ export function FieldAnalyzer() {
     if (!selectedFaultId) return null
     return faults.find((f) => f.id === selectedFaultId) ?? null
   }, [faults, selectedFaultId])
+
+  // Report lightweight shareable view state up to App for debounced URL query syncing
+  useEffect(() => {
+    if (!onViewStateChange) return
+    onViewStateChange({
+      metric: mapMetric,
+      fault: uploadedLog ? null : selectedFaultId,
+      sample: safeIdx,
+    })
+  }, [mapMetric, uploadedLog, selectedFaultId, safeIdx, onViewStateChange])
 
   const fitMapToLog = useCallback((log: FieldDriveLog) => {
     const map = mapRef.current
@@ -239,9 +348,18 @@ export function FieldAnalyzer() {
     }
   }, [])
 
-  // Re-fit map bounds whenever activeLog changes
+  // Re-fit map bounds whenever activeLog changes (or focus deep-linked fault on initial mount)
   useEffect(() => {
     fitMapToLog(activeLog)
+    const initialFaultTarget = pendingInitialFaultPanRef.current
+    if (initialFaultTarget && mapRef.current) {
+      pendingInitialFaultPanRef.current = null
+      mapRef.current.setView(
+        [initialFaultTarget.lat, initialFaultTarget.lon],
+        16,
+        { animate: false },
+      )
+    }
   }, [activeLog, fitMapToLog])
 
   // Render color-coded GPS route segments + clickable sample dots on shared Canvas renderer
@@ -708,23 +826,49 @@ export function FieldAnalyzer() {
   }
 
   const ingestFile = async (file: File) => {
+    const seq = ++uploadSeqRef.current
+    setIsParsingLog(true)
+    setParsingFileName(file.name)
+    setUploadError(null)
+
     try {
       const text = await file.text()
-      const parsed = parseFieldDriveLog(text, file.name)
-      if (parsed.samples.length === 0) {
+      if (seq !== uploadSeqRef.current) return
+
+      const client = workerClientRef.current ?? createRfLogWorkerClient()
+      workerClientRef.current = client
+
+      const outcome = await client.analyze(text, file.name)
+      if (outcome.status === 'stale' || seq !== uploadSeqRef.current) return
+
+      if (outcome.log.samples.length === 0) {
         setUploadError(
-          parsed.warnings[0] ?? 'Could not parse any valid GPS + RSRP samples.',
+          outcome.log.warnings[0] ??
+            'Could not parse any valid GPS + RSRP samples.',
         )
         return
       }
+
       setUploadError(null)
-      setUploadedLog(parsed)
+      setUploadedResult({
+        log: outcome.log,
+        analysis: outcome.analysis,
+        durationMs: outcome.durationMs,
+        mode: outcome.mode,
+      })
       setSelectedIdx(0)
       setSelectedFaultId(null)
       setFaultFilter('all')
       setIsPlaying(false)
     } catch {
-      setUploadError('Failed to read the selected log file.')
+      if (seq === uploadSeqRef.current) {
+        setUploadError('Failed to read or analyze the selected log file.')
+      }
+    } finally {
+      if (seq === uploadSeqRef.current) {
+        setIsParsingLog(false)
+        setParsingFileName(null)
+      }
     }
   }
 
@@ -785,6 +929,19 @@ export function FieldAnalyzer() {
     setIsPlaying((p) => !p)
   }
 
+  const clearUploadedLog = () => {
+    uploadSeqRef.current += 1
+    workerClientRef.current?.cancelPending()
+    setIsParsingLog(false)
+    setParsingFileName(null)
+    setUploadedResult(null)
+    setUploadError(null)
+    setSelectedIdx(0)
+    setSelectedFaultId(null)
+    setFaultFilter('all')
+    setIsPlaying(false)
+  }
+
   return (
     <div className="field-analyzer-shell">
       {/* Middle Workspace: Left Diagnostics & Import Rail + Main Leaflet Street Map */}
@@ -812,13 +969,8 @@ export function FieldAnalyzer() {
               value={uploadedLog ? '__uploaded__' : selectedSampleId}
               onChange={(e) => {
                 if (e.target.value === '__uploaded__') return
-                setUploadedLog(null)
-                setUploadError(null)
                 setSelectedSampleId(e.target.value)
-                setSelectedIdx(0)
-                setSelectedFaultId(null)
-                setFaultFilter('all')
-                setIsPlaying(false)
+                clearUploadedLog()
               }}
             >
               {uploadedLog && (
@@ -856,7 +1008,7 @@ export function FieldAnalyzer() {
                 Drop G-NetTrack TSV/CSV or RF CSV
               </span>
               <span className="field-dropzone__sub">
-                or click to load your own drive-test log (100% local)
+                or click to load your own drive-test log (100% local · Web Worker)
               </span>
             </div>
 
@@ -882,16 +1034,38 @@ export function FieldAnalyzer() {
                 <button
                   type="button"
                   className="hw-btn hw-btn--sm hw-btn--warn"
-                  onClick={() => {
-                    setUploadedLog(null)
-                    setSelectedIdx(0)
-                    setSelectedFaultId(null)
-                  }}
+                  onClick={clearUploadedLog}
                 >
                   Back to Samples
                 </button>
               )}
             </div>
+
+            {isParsingLog && (
+              <div
+                id="field-worker-busy"
+                className="field-worker-status mono"
+                role="status"
+                aria-live="polite"
+              >
+                <span className="field-worker-dot" aria-hidden="true" />
+                <span>
+                  Analyzing log in Web Worker...
+                  {parsingFileName ? ` (${parsingFileName})` : ''}
+                </span>
+              </div>
+            )}
+
+            {uploadedResult && !isParsingLog && (
+              <div
+                id="field-worker-summary"
+                className="field-worker-summary mono"
+              >
+                Parsed {uploadedResult.log.samples.length.toLocaleString()}{' '}
+                samples in {formatParseDurationMs(uploadedResult.durationMs)} (
+                {uploadedResult.mode === 'worker' ? 'Worker' : 'Sync'})
+              </div>
+            )}
 
             {uploadError && (
               <div className="field-warning field-warning--err mono">
