@@ -325,9 +325,7 @@ export function RfCanvas({
 
       if (x % labelStep === 0 && x > 0 && x < WORLD_WIDTH_M) {
         ctx.fillStyle = '#5d6776'
-        ctx.font = isCompact
-          ? '8.5px "JetBrains Mono", monospace'
-          : '10px "JetBrains Mono", monospace'
+        ctx.font = '10px "JetBrains Mono", monospace'
         ctx.textAlign = 'center'
         ctx.textBaseline = 'alphabetic'
         ctx.fillText(`${x}m`, sx, originY - 4)
@@ -347,9 +345,7 @@ export function RfCanvas({
 
       if (y % labelStep === 0 && y > 0 && y < WORLD_HEIGHT_M) {
         ctx.fillStyle = '#5d6776'
-        ctx.font = isCompact
-          ? '8.5px "JetBrains Mono", monospace'
-          : '10px "JetBrains Mono", monospace'
+        ctx.font = '10px "JetBrains Mono", monospace'
         ctx.textAlign = 'right'
         ctx.textBaseline = 'middle'
         ctx.fillText(`${y}`, originX - 4, sy)
@@ -395,13 +391,11 @@ export function RfCanvas({
         activeRoute[activeRoute.length - 1].y,
       )
       ctx.fillStyle = '#8b95a5'
-      ctx.font = isCompact
-        ? '600 7.5px "JetBrains Mono", monospace'
-        : '600 9px "JetBrains Mono", monospace'
+      ctx.font = '600 10px "JetBrains Mono", monospace'
       ctx.textAlign = 'center'
       ctx.textBaseline = 'alphabetic'
-      ctx.fillText('START', startPt.sx, startPt.sy - (isCompact ? 6 : 8))
-      ctx.fillText('END', endPt.sx, endPt.sy - (isCompact ? 6 : 8))
+      ctx.fillText('START', startPt.sx, startPt.sy - (isCompact ? 7 : 8))
+      ctx.fillText('END', endPt.sx, endPt.sy - (isCompact ? 7 : 8))
 
       ctx.fillStyle = '#12161b'
       ctx.strokeStyle = '#8b95a5'
@@ -472,7 +466,7 @@ export function RfCanvas({
       ctx.lineWidth = 1.25
       ctx.strokeRect(sx, sy, sw, sh)
 
-      // Attenuation dB tag (scaled cleanly for compact viewports to prevent collisions)
+      // Attenuation dB tag (>= 10px minimum font size for crisp mobile legibility)
       const cx = sx + sw / 2
       const cy = sy + sh / 2
       ctx.textAlign = 'center'
@@ -483,15 +477,15 @@ export function RfCanvas({
         : `-${obs.attenuationDb} dB`
 
       if (isCompact) {
-        ctx.font = '600 8px "JetBrains Mono", monospace'
-        if (sw >= 32 && sh >= 14) {
-          ctx.fillStyle = '#d4dce6'
+        ctx.font = '600 10px "JetBrains Mono", monospace'
+        if (sw >= 36 && sh >= 15) {
+          ctx.fillStyle = '#e6edf3'
           ctx.fillText(dbLabel, cx, cy)
         } else {
-          // Small pier/gantry: place label on side away from route centerline
+          // Small pier/gantry: place readable label on side away from route centerline
           const placeBelow = cy > originY + drawH / 2
-          const labelY = placeBelow ? sy + sh + 7 : sy - 7
-          ctx.fillStyle = '#9aa6b8'
+          const labelY = placeBelow ? sy + sh + 9 : sy - 9
+          ctx.fillStyle = '#b4becd'
           ctx.fillText(dbLabel, cx, labelY)
         }
       } else {
@@ -570,7 +564,7 @@ export function RfCanvas({
       const showBeamPill =
         meas &&
         !isReplayMode &&
-        (!isCompact || (isServing && beamLenPx >= 90))
+        (!isCompact || (isServing && beamLenPx >= 95))
 
       if (showBeamPill && meas) {
         const mx = (tScreen.sx + ueScreen.sx) / 2
@@ -578,10 +572,10 @@ export function RfCanvas({
 
         if (isCompact) {
           const beamText = `${meas.rsrpDbm.toFixed(0)} dBm`
-          ctx.font = '600 8px "JetBrains Mono", monospace'
-          const tw = ctx.measureText(beamText).width + 6
-          const th = 13
-          ctx.fillStyle = 'rgba(11, 13, 16, 0.9)'
+          ctx.font = '600 10px "JetBrains Mono", monospace'
+          const tw = ctx.measureText(beamText).width + 8
+          const th = 16
+          ctx.fillStyle = 'rgba(11, 13, 16, 0.92)'
           ctx.fillRect(mx - tw / 2, my - th / 2, tw, th)
           ctx.strokeStyle = linkState === 'RLF_DROP' ? '#ef4444' : '#22d3ee'
           ctx.lineWidth = 1
@@ -751,15 +745,13 @@ export function RfCanvas({
       ctx.arc(sx, sy - triTop, isCompact ? 1.5 : 2, 0, Math.PI * 2)
       ctx.fill()
 
-      // Tower PCI Badge (compact "PCI-101" on narrow viewports to prevent collisions)
+      // Tower PCI Badge (compact "PCI-101" at readable >=10px font on narrow viewports)
       const badgeLabel = isCompact
         ? `PCI-${tower.pci}`
         : `PCI-${tower.pci} · ${band.shortLabel}`
-      ctx.font = isCompact
-        ? '600 8.5px "JetBrains Mono", monospace'
-        : '600 10px "JetBrains Mono", monospace'
-      const badgePad = isCompact ? 6 : 10
-      const bh = isCompact ? 13 : 17
+      ctx.font = '600 10px "JetBrains Mono", monospace'
+      const badgePad = isCompact ? 8 : 10
+      const bh = isCompact ? 15 : 17
       const bw = ctx.measureText(badgeLabel).width + badgePad
 
       // Flip badge above tower if near bottom of field so it never clips outside bounds
@@ -824,21 +816,19 @@ export function RfCanvas({
     ctx.arc(ueScreen.sx, ueScreen.sy, isCompact ? 3.2 : 4.5, 0, Math.PI * 2)
     ctx.fill()
 
-    // UE Tag (clamped & flipped cleanly below when near top edge or close beneath a tower)
-    ctx.font = isCompact
-      ? '700 8px "JetBrains Mono", monospace'
-      : '700 10px "JetBrains Mono", monospace'
+    // UE Tag (>= 10px readable monospace, clamped & flipped below when near top edge or tower)
+    ctx.font = '700 10px "JetBrains Mono", monospace'
     const ueTag = isReplayMode ? 'UE [CSV]' : 'UE'
-    const utw = ctx.measureText(ueTag).width + (isCompact ? 6 : 8)
-    const uth = isCompact ? 12 : 15
+    const utw = ctx.measureText(ueTag).width + (isCompact ? 7 : 8)
+    const uth = isCompact ? 15 : 15
     const towerCloseAbove =
       isCompact &&
       towers.some((t) => {
         const ts = worldToScreen(t.x, t.y)
         return (
-          Math.abs(ts.sx - ueScreen.sx) < 52 &&
+          Math.abs(ts.sx - ueScreen.sx) < 56 &&
           ts.sy < ueScreen.sy &&
-          ueScreen.sy - ts.sy < 60
+          ueScreen.sy - ts.sy < 68
         )
       })
     const ueTagBelow =
@@ -865,17 +855,27 @@ export function RfCanvas({
     // 8. Physical Scale Bar (100 m) in top-right of field
     const barMeters = 100
     const barPx = barMeters * scale
-    const barPadX = isCompact ? 5 : 8
-    const barH = isCompact ? 19 : 24
+    const barPadX = isCompact ? 6 : 8
+    const barH = isCompact ? 22 : 24
     const barX = originX + drawW - barPx - (isCompact ? 10 : 14)
-    const barY = originY + (isCompact ? 14 : 20)
+    const barY = originY + (isCompact ? 16 : 20)
 
     ctx.save()
     ctx.fillStyle = 'rgba(11, 13, 16, 0.85)'
-    ctx.fillRect(barX - barPadX, barY - (isCompact ? 9 : 12), barPx + barPadX * 2, barH)
+    ctx.fillRect(
+      barX - barPadX,
+      barY - (isCompact ? 11 : 12),
+      barPx + barPadX * 2,
+      barH,
+    )
     ctx.strokeStyle = '#222831'
     ctx.lineWidth = 1
-    ctx.strokeRect(barX - barPadX, barY - (isCompact ? 9 : 12), barPx + barPadX * 2, barH)
+    ctx.strokeRect(
+      barX - barPadX,
+      barY - (isCompact ? 11 : 12),
+      barPx + barPadX * 2,
+      barH,
+    )
 
     ctx.strokeStyle = '#e6edf3'
     ctx.lineWidth = isCompact ? 1.25 : 1.5
@@ -887,9 +887,7 @@ export function RfCanvas({
     ctx.stroke()
 
     ctx.fillStyle = '#b4becd'
-    ctx.font = isCompact
-      ? '500 8.5px "JetBrains Mono", monospace'
-      : '500 10px "JetBrains Mono", monospace'
+    ctx.font = '500 10px "JetBrains Mono", monospace'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'alphabetic'
     ctx.fillText(`${barMeters} m`, barX + barPx / 2, barY)

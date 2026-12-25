@@ -32,6 +32,7 @@ import {
   type TelemetryEvent,
   type TelemetrySample,
 } from './lib/rfEngine'
+import { generateRrcTraceFromEvents } from './lib/rrcSignaling'
 import {
   SCENARIOS,
   cloneScenarioData,
@@ -142,24 +143,13 @@ export function App() {
   const csvReplayRef = useRef(csvReplay)
 
   useEffect(() => {
-    simTimeRef.current = simTimeMs
-    hoStateRef.current = hoState
     towersRef.current = towers
     obstaclesRef.current = obstacles
     routeRef.current = route
     configRef.current = config
     speedRef.current = playbackSpeed
     csvReplayRef.current = csvReplay
-  }, [
-    simTimeMs,
-    hoState,
-    towers,
-    obstacles,
-    route,
-    config,
-    playbackSpeed,
-    csvReplay,
-  ])
+  }, [towers, obstacles, route, config, playbackSpeed, csvReplay])
 
   const activeScenario = useMemo(
     () => getScenarioById(scenarioId),
@@ -227,6 +217,11 @@ export function App() {
     return csvReplay.events.filter((e) => e.timeMs <= simTimeMs + 1)
   }, [csvReplay, events, simTimeMs])
 
+  const rrcMessages = useMemo(
+    () => generateRrcTraceFromEvents(replayVisibleEvents, config),
+    [replayVisibleEvents, config],
+  )
+
   const replayTrail = useMemo(() => {
     if (!csvReplay) return undefined
     return csvReplay.samples.map((s) => ({ x: s.ueX, y: s.ueY }))
@@ -241,6 +236,15 @@ export function App() {
   // Reset current scenario keeping customized towers/obstacles or full scenario reset
   const loadScenario = useCallback((nextScenarioId: string, autoPlay = true) => {
     const next = buildInitialSimulation(nextScenarioId)
+    // Sync mutable simulation refs immediately so rAF loop never reads stale scenario state
+    simTimeRef.current = 0
+    hoStateRef.current = next.hoState
+    towersRef.current = next.towers
+    obstaclesRef.current = next.obstacles
+    routeRef.current = next.route
+    configRef.current = next.config
+    csvReplayRef.current = null
+
     setCsvReplay(null)
     setCsvNotice(null)
     setBaselineKpi(null)
@@ -263,6 +267,7 @@ export function App() {
   const resetRunOnCurrentGeometry = useCallback(
     (autoPlay = false) => {
       if (csvReplayRef.current) {
+        simTimeRef.current = 0
         setSimTimeMs(0)
         setHighlightedTimeS(null)
         setIsPlaying(autoPlay)
@@ -286,6 +291,9 @@ export function App() {
         null
       const nbr = meas.find((m) => m.towerId !== srv?.towerId) ?? null
       const sinrDb = srv?.sinrDb ?? -20
+
+      simTimeRef.current = 0
+      hoStateRef.current = freshState
 
       setUePosition(startPos)
       setHoState(freshState)
@@ -513,12 +521,15 @@ export function App() {
         parsed.samples[parsed.samples.length - 1].timeS,
         1,
       )
-      setCsvReplay({
+      const nextReplay: CsvReplayState = {
         filename: file.name,
         samples: parsed.samples,
         events: parsed.events,
         durationS: maxT,
-      })
+      }
+      csvReplayRef.current = nextReplay
+      simTimeRef.current = maxT * 1000
+      setCsvReplay(nextReplay)
       setSimTimeMs(maxT * 1000)
       setHighlightedTimeS(null)
       setIsPlaying(false)
@@ -569,7 +580,7 @@ export function App() {
               </svg>
             </span>
             <h1 className="brand-title">CellScope</h1>
-            <span className="brand-rev">RF-v2</span>
+            <span className="brand-rev">RF-v3</span>
           </div>
 
           <div className="topbar-divider" />
@@ -725,10 +736,12 @@ export function App() {
         />
       </main>
 
-      {/* Bottom Oscilloscope / KPI & A/B Compare & 3GPP Event Log Strip */}
+      {/* Bottom Oscilloscope / KPI & A/B Compare / L3 RRC Trace & Event Log Strip */}
       <TelemetryStrip
         samples={replayVisibleSamples}
         events={replayVisibleEvents}
+        rrcMessages={rrcMessages}
+        scenarioId={scenarioId}
         rlfThresholdDbm={config.rlfThresholdDbm}
         durationS={durationS}
         currentTimeS={simTimeMs / 1000}

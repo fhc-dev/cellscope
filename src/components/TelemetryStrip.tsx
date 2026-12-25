@@ -1,8 +1,10 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
 } from 'react'
 import type { DriveTestKpiReport } from '../lib/kpiEngine'
 import type {
@@ -10,12 +12,22 @@ import type {
   TelemetryEventType,
   TelemetrySample,
 } from '../lib/rfEngine'
+import {
+  exportRrcTraceJson,
+  triggerJsonDownload,
+  type RrcFieldValue,
+  type RrcMessage,
+  type RrcSeverity,
+} from '../lib/rrcSignaling'
 
-export type BottomDockTab = 'oscilloscope' | 'kpi'
+export type BottomDockTab = 'oscilloscope' | 'kpi' | 'rrc'
+type RrcFilter = 'all' | 'handover' | 'rlf'
 
 interface TelemetryStripProps {
   samples: readonly TelemetrySample[]
   events: readonly TelemetryEvent[]
+  rrcMessages: readonly RrcMessage[]
+  scenarioId: string
   rlfThresholdDbm: number
   durationS: number
   currentTimeS: number
@@ -57,6 +69,118 @@ function eventShortTag(type: TelemetryEventType): string {
   }
 }
 
+function rrcSeverityClass(severity: RrcSeverity): string {
+  switch (severity) {
+    case 'handover':
+      return 'val-cyan'
+    case 'pingpong':
+      return 'val-amber'
+    case 'rlf':
+      return 'val-red'
+    case 'normal':
+      return 'val-green'
+  }
+}
+
+function rrcDirCompact(direction: RrcMessage['direction']): {
+  label: string
+  cls: string
+} {
+  switch (direction) {
+    case 'UE -> gNB':
+      return { label: 'UL →', cls: 'rrc-dir--ul' }
+    case 'gNB -> UE':
+      return { label: 'DL ←', cls: 'rrc-dir--dl' }
+    case 'UE-L1 -> RRC':
+      return { label: 'L1 !', cls: 'rrc-dir--l1' }
+  }
+}
+
+function ladderArrowSpec(msg: RrcMessage): {
+  span: 'ue-src' | 'ue-tgt' | 'ue-internal'
+  dir: 'right' | 'left' | 'self'
+} {
+  switch (msg.messageType) {
+    case 'MeasurementReport':
+      return { span: 'ue-src', dir: 'right' }
+    case 'RRCReconfiguration':
+      return { span: 'ue-src', dir: 'left' }
+    case 'RRCReconfigurationComplete':
+      return { span: 'ue-tgt', dir: 'right' }
+    case 'RadioLinkFailure_Indication':
+      return { span: 'ue-internal', dir: 'self' }
+    case 'RRCReestablishmentRequest':
+      return { span: 'ue-tgt', dir: 'right' }
+    case 'RRCReestablishment':
+      return { span: 'ue-tgt', dir: 'left' }
+    case 'RRCReestablishmentComplete':
+      return { span: 'ue-tgt', dir: 'right' }
+  }
+}
+
+function renderAsn1ScalarClass(val: string | number | boolean | null): string {
+  if (val === 'pingPongDetected') return 'val-amber'
+  if (val === 't310-Expiry' || val === 'otherFailure') return 'val-red'
+  if (val === 'nominal') return 'val-green'
+  if (typeof val === 'number') return 'val-cyan'
+  return 'asn1-str'
+}
+
+function renderAsn1Tree(
+  fields: Record<string, RrcFieldValue>,
+  depth = 0,
+): ReactNode[] {
+  const nodes: ReactNode[] = []
+  const entries = Object.entries(fields)
+  for (let i = 0; i < entries.length; i++) {
+    const [key, val] = entries[i]
+    const indentPx = depth * 12
+    if (val !== null && typeof val === 'object' && !Array.isArray(val)) {
+      nodes.push(
+        <div
+          key={`${depth}-${key}`}
+          className="asn1-line"
+          style={{ paddingLeft: indentPx }}
+        >
+          <span className="asn1-key">{key}</span>
+          <span className="asn1-brace"> {'{'}</span>
+        </div>,
+      )
+      nodes.push(...renderAsn1Tree(val, depth + 1))
+      nodes.push(
+        <div
+          key={`${depth}-${key}-end`}
+          className="asn1-line"
+          style={{ paddingLeft: indentPx }}
+        >
+          <span className="asn1-brace">{'}'}</span>
+        </div>,
+      )
+    } else {
+      const displayVal =
+        val === null
+          ? 'null'
+          : Array.isArray(val)
+            ? JSON.stringify(val)
+            : String(val)
+      const scalarClass = Array.isArray(val)
+        ? 'asn1-str'
+        : renderAsn1ScalarClass(val)
+      nodes.push(
+        <div
+          key={`${depth}-${key}`}
+          className="asn1-line"
+          style={{ paddingLeft: indentPx }}
+        >
+          <span className="asn1-key">{key}: </span>
+          <span className={scalarClass}>{displayVal}</span>
+        </div>,
+      )
+    }
+  }
+  return nodes
+}
+
 type DeltaDirection = 'higher-better' | 'lower-better' | 'neutral'
 
 interface KpiRowDef {
@@ -85,7 +209,11 @@ function formatDelta(
   }
 }
 
-function deltaClass(diff: number, direction: DeltaDirection, isZero: boolean): string {
+function deltaClass(
+  diff: number,
+  direction: DeltaDirection,
+  isZero: boolean,
+): string {
   if (isZero || direction === 'neutral') return 'kpi-delta--neutral'
   const improved = direction === 'higher-better' ? diff > 0 : diff < 0
   return improved ? 'kpi-delta--good' : 'kpi-delta--bad'
@@ -94,6 +222,8 @@ function deltaClass(diff: number, direction: DeltaDirection, isZero: boolean): s
 export function TelemetryStrip({
   samples,
   events,
+  rrcMessages,
+  scenarioId,
   rlfThresholdDbm,
   durationS,
   currentTimeS,
@@ -106,9 +236,52 @@ export function TelemetryStrip({
   onClearBaseline,
 }: TelemetryStripProps) {
   const [activeTab, setActiveTab] = useState<BottomDockTab>('oscilloscope')
+  const [rrcFilter, setRrcFilter] = useState<RrcFilter>('all')
+  const [selectedRrcId, setSelectedRrcId] = useState<string | null>(null)
+
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [size, setSize] = useState({ width: 760, height: 170 })
+
+  const filteredRrcMessages = useMemo(() => {
+    if (rrcFilter === 'all') return rrcMessages
+    if (rrcFilter === 'handover') {
+      return rrcMessages.filter((m) => m.procedureKind === 'handover')
+    }
+    return rrcMessages.filter(
+      (m) => m.procedureKind === 'rlf' || m.procedureKind === 'reestablishment',
+    )
+  }, [rrcMessages, rrcFilter])
+
+  const selectedRrcMessage = useMemo(() => {
+    if (filteredRrcMessages.length === 0) return null
+    if (selectedRrcId) {
+      const found = filteredRrcMessages.find((m) => m.id === selectedRrcId)
+      if (found) return found
+    }
+    return filteredRrcMessages[filteredRrcMessages.length - 1]
+  }, [filteredRrcMessages, selectedRrcId])
+
+  const procedureMessages = useMemo(() => {
+    if (!selectedRrcMessage) return []
+    return rrcMessages.filter(
+      (m) => m.procedureId === selectedRrcMessage.procedureId,
+    )
+  }, [rrcMessages, selectedRrcMessage])
+
+  const ladderEndpoints = useMemo(() => {
+    if (procedureMessages.length === 0) {
+      return { srcLabel: 'Source gNB', tgtLabel: 'Target gNB' }
+    }
+    const first = procedureMessages[0]
+    const last = procedureMessages[procedureMessages.length - 1]
+    const srcPci = first.servingPci
+    const tgtPci = last.targetPci ?? first.targetPci ?? null
+    return {
+      srcLabel: srcPci !== null ? `Src PCI-${srcPci}` : 'Source gNB',
+      tgtLabel: tgtPci !== null ? `Tgt PCI-${tgtPci}` : 'Target gNB',
+    }
+  }, [procedureMessages])
 
   useEffect(() => {
     if (activeTab !== 'oscilloscope') return
@@ -409,6 +582,12 @@ export function TelemetryStrip({
     onHighlightTime(t)
   }
 
+  const handleExportRrcJson = () => {
+    const json = exportRrcTraceJson(rrcMessages)
+    const filename = `cellscope-rrc-${scenarioId}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`
+    triggerJsonDownload(json, filename)
+  }
+
   const hoCount = events.filter((e) => e.type === 'HANDOVER').length
   const ppCount = events.filter((e) => e.type === 'PING_PONG').length
   const rlfCount = events.filter((e) => e.type === 'RLF_CALL_DROP').length
@@ -493,7 +672,7 @@ export function TelemetryStrip({
   return (
     <section
       className="telemetry-strip"
-      aria-label="Telemetry Oscilloscope, KPIs, and Event Log"
+      aria-label="Telemetry Oscilloscope, KPIs, L3 RRC Trace, and Event Log"
     >
       <div className="scope-pane">
         <div className="pane-header">
@@ -519,9 +698,20 @@ export function TelemetryStrip({
               KPI &amp; A/B Compare
               {baselineKpi && <span className="dock-tab__pin">BASE</span>}
             </button>
+            <button
+              type="button"
+              id="tab-rrc"
+              role="tab"
+              aria-selected={activeTab === 'rrc'}
+              className={`dock-tab ${activeTab === 'rrc' ? 'dock-tab--active' : ''}`}
+              onClick={() => setActiveTab('rrc')}
+            >
+              L3 RRC Trace
+              <span className="dock-tab__count mono">{rrcMessages.length}</span>
+            </button>
           </div>
 
-          {activeTab === 'oscilloscope' ? (
+          {activeTab === 'oscilloscope' && (
             <div className="scope-legend">
               <span className="scope-key">
                 <span className="scope-swatch scope-swatch--cyan" />
@@ -545,7 +735,9 @@ export function TelemetryStrip({
                 </button>
               )}
             </div>
-          ) : (
+          )}
+
+          {activeTab === 'kpi' && (
             <div className="kpi-header-actions">
               {baselineKpi && (
                 <span className="kpi-base-tag mono">
@@ -574,9 +766,40 @@ export function TelemetryStrip({
               )}
             </div>
           )}
+
+          {activeTab === 'rrc' && (
+            <div className="rrc-header-actions">
+              <div
+                className="segmented-group"
+                role="group"
+                aria-label="Filter RRC Messages"
+              >
+                {(['all', 'handover', 'rlf'] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    id={`rrc-filter-${f}`}
+                    className={`seg-btn seg-btn--xs ${rrcFilter === f ? 'seg-btn--active' : ''}`}
+                    onClick={() => setRrcFilter(f)}
+                  >
+                    {f === 'all' ? 'All' : f === 'handover' ? 'Handover' : 'RLF'}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                id="btn-export-rrc-json"
+                className="hw-btn hw-btn--sm"
+                onClick={handleExportRrcJson}
+                disabled={rrcMessages.length === 0}
+              >
+                Export JSON
+              </button>
+            </div>
+          )}
         </div>
 
-        {activeTab === 'oscilloscope' ? (
+        {activeTab === 'oscilloscope' && (
           <div className="scope-canvas-wrap" ref={wrapRef}>
             <canvas
               ref={canvasRef}
@@ -584,7 +807,9 @@ export function TelemetryStrip({
               onClick={handleScopeClick}
             />
           </div>
-        ) : (
+        )}
+
+        {activeTab === 'kpi' && (
           <div className="kpi-pane-body" aria-label="Full-Route Drive-Test KPIs">
             {!baselineKpi ? (
               <div className="kpi-summary-wrap">
@@ -650,7 +875,9 @@ export function TelemetryStrip({
                   </div>
                 </div>
                 <div className="kpi-hint-bar">
-                  Full-route deterministic KPIs · Click <strong>Pin Baseline</strong>, then tune A3 Offset, Hysteresis, TTT, Band, or Azimuth to compare A/B deltas live.
+                  Full-route deterministic KPIs · Click{' '}
+                  <strong>Pin Baseline</strong>, then tune A3 Offset,
+                  Hysteresis, TTT, Band, or Azimuth to compare A/B deltas live.
                 </div>
               </div>
             ) : (
@@ -659,7 +886,11 @@ export function TelemetryStrip({
                   {kpiRows.map((row) => {
                     const diff = row.current - row.baseline
                     const formatted = formatDelta(diff, row.decimals, row.unit)
-                    const cls = deltaClass(diff, row.direction, formatted.isZero)
+                    const cls = deltaClass(
+                      diff,
+                      row.direction,
+                      formatted.isZero,
+                    )
                     return (
                       <div key={row.key} className="kpi-ab-cell">
                         <div className="kpi-ab-cell__head">
@@ -686,6 +917,147 @@ export function TelemetryStrip({
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {activeTab === 'rrc' && (
+          <div
+            className="rrc-inspector-grid"
+            aria-label="3GPP TS 38.331 L3 RRC Signaling Inspector"
+          >
+            {/* Left Pane: QXDM-style L3 Message Table */}
+            <div className="rrc-table-pane">
+              <div className="rrc-table-head mono">
+                <span>TIME</span>
+                <span>DIR</span>
+                <span>CH</span>
+                <span>MESSAGE</span>
+                <span>PCI</span>
+              </div>
+              <div className="rrc-table-body">
+                {filteredRrcMessages.length === 0 ? (
+                  <div className="event-empty">
+                    {isPlaying
+                      ? 'Monitoring RRC signaling — awaiting handover or RLF procedures...'
+                      : 'Press Play to capture 3GPP TS 38.331 L3 RRC trace'}
+                  </div>
+                ) : (
+                  filteredRrcMessages.map((msg) => {
+                    const isSelected = selectedRrcMessage?.id === msg.id
+                    const dirInfo = rrcDirCompact(msg.direction)
+                    const pciLabel =
+                      msg.targetPci !== undefined &&
+                      msg.targetPci !== null &&
+                      msg.servingPci !== null &&
+                      msg.servingPci !== msg.targetPci
+                        ? `${msg.servingPci}→${msg.targetPci}`
+                        : msg.servingPci !== null
+                          ? `${msg.servingPci}`
+                          : '—'
+                    return (
+                      <button
+                        key={msg.id}
+                        type="button"
+                        className={`rrc-row mono ${isSelected ? 'rrc-row--selected' : ''}`}
+                        onClick={() => {
+                          setSelectedRrcId(msg.id)
+                          onHighlightTime(msg.timeS)
+                        }}
+                        title={msg.summary}
+                      >
+                        <span className="rrc-cell-time">
+                          {msg.timeS.toFixed(2)}s
+                        </span>
+                        <span className={`rrc-dir ${dirInfo.cls}`}>
+                          {dirInfo.label}
+                        </span>
+                        <span className="rrc-cell-ch">
+                          {msg.channel === 'INTERNAL' ? 'INT' : msg.channel}
+                        </span>
+                        <span
+                          className={`rrc-cell-msg ${rrcSeverityClass(msg.severity)}`}
+                        >
+                          {msg.messageType}
+                        </span>
+                        <span className="rrc-cell-pci">{pciLabel}</span>
+                      </button>
+                    )
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* Right Pane: Sequence Ladder + ASN.1 IE Decoder */}
+            <div className="rrc-detail-pane">
+              {selectedRrcMessage ? (
+                <>
+                  <div className="rrc-ladder" aria-label="RRC Sequence Ladder">
+                    <div className="rrc-ladder-cols mono">
+                      <span>UE</span>
+                      <span>{ladderEndpoints.srcLabel}</span>
+                      <span>{ladderEndpoints.tgtLabel}</span>
+                    </div>
+                    <div className="rrc-ladder-steps">
+                      {procedureMessages.map((stepMsg) => {
+                        const arrow = ladderArrowSpec(stepMsg)
+                        const isActive = stepMsg.id === selectedRrcMessage.id
+                        const sevCls = rrcSeverityClass(stepMsg.severity)
+                        return (
+                          <button
+                            key={stepMsg.id}
+                            type="button"
+                            className={`rrc-ladder-row mono ${isActive ? 'rrc-ladder-row--active' : ''}`}
+                            onClick={() => {
+                              setSelectedRrcId(stepMsg.id)
+                              onHighlightTime(stepMsg.timeS)
+                            }}
+                          >
+                            {arrow.span === 'ue-internal' ? (
+                              <span
+                                className={`rrc-ladder-arrow rrc-ladder-arrow--internal ${sevCls}`}
+                              >
+                                [L1 ✕ T310] {stepMsg.messageType}
+                              </span>
+                            ) : (
+                              <span
+                                className={`rrc-ladder-arrow rrc-ladder-arrow--${arrow.span} ${sevCls}`}
+                              >
+                                {arrow.dir === 'left' ? '◄── ' : '── '}
+                                {stepMsg.messageType}
+                                {arrow.dir === 'right' ? ' ──►' : ' ──'}
+                              </span>
+                            )}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  <div
+                    className="rrc-asn1-tree mono"
+                    aria-label="Decoded ASN.1 Information Elements"
+                  >
+                    <div className="asn1-header">
+                      <span className={rrcSeverityClass(selectedRrcMessage.severity)}>
+                        {selectedRrcMessage.messageType}
+                      </span>
+                      <span className="asn1-meta">
+                        {selectedRrcMessage.channel} · {selectedRrcMessage.direction} · t=
+                        {selectedRrcMessage.timeS.toFixed(2)}s
+                      </span>
+                    </div>
+                    <div className="asn1-body">
+                      {renderAsn1Tree(selectedRrcMessage.decodedFields)}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="event-empty">
+                  Select an L3 RRC message to inspect sequence ladder &amp; ASN.1
+                  IEs
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -718,7 +1090,9 @@ export function TelemetryStrip({
                   type="button"
                   className={`event-row ${isSelected ? 'event-row--selected' : ''}`}
                   onClick={() => {
-                    setActiveTab('oscilloscope')
+                    if (activeTab === 'kpi') {
+                      setActiveTab('oscilloscope')
+                    }
                     onHighlightTime(isSelected ? null : evtSec)
                   }}
                   title={evt.message}

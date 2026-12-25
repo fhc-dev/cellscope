@@ -1113,6 +1113,285 @@ body,
   border-color: var(--border-hairline);
 }
 
+/* ============================================================
+   L3 RRC SIGNALING TRACE & ASN.1 DECODER (QXDM/XCAP STYLE)
+   ============================================================ */
+.dock-tab__count {
+  font-size: 9.5px;
+  padding: 0 4px;
+  min-width: 16px;
+  text-align: center;
+  border-radius: 2px;
+  background: var(--bg-panel-elevated);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+}
+
+.dock-tab--active .dock-tab__count {
+  border-color: rgba(34, 211, 238, 0.45);
+  color: var(--sig-cyan);
+}
+
+.rrc-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.seg-btn--xs {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 10px;
+}
+
+.rrc-inspector-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
+  background: var(--bg-chassis);
+  overflow: hidden;
+}
+
+.rrc-table-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--border-hairline);
+  overflow: hidden;
+}
+
+.rrc-table-head {
+  display: grid;
+  grid-template-columns: 48px 42px 62px minmax(0, 1fr) 62px;
+  gap: 6px;
+  padding: 4px 8px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.rrc-table-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rrc-row {
+  display: grid;
+  grid-template-columns: 48px 42px 62px minmax(0, 1fr) 62px;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 6px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-hairline);
+  border-radius: 2px;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rrc-row:hover {
+  border-color: var(--border-strong);
+  background: #151a22;
+}
+
+.rrc-row--selected {
+  border-color: var(--sig-cyan);
+  background: rgba(34, 211, 238, 0.08);
+}
+
+.rrc-cell-time {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.rrc-dir {
+  font-size: 9.5px;
+  font-weight: 600;
+  text-align: center;
+  padding: 1px 3px;
+  border-radius: 2px;
+  border: 1px solid transparent;
+}
+
+.rrc-dir--ul {
+  color: var(--sig-cyan);
+  background: rgba(34, 211, 238, 0.08);
+  border-color: rgba(34, 211, 238, 0.28);
+}
+
+.rrc-dir--dl {
+  color: var(--sig-amber);
+  background: rgba(245, 158, 11, 0.08);
+  border-color: rgba(245, 158, 11, 0.3);
+}
+
+.rrc-dir--l1 {
+  color: var(--sig-red);
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.rrc-cell-ch {
+  font-size: 9.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.rrc-cell-msg {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rrc-cell-pci {
+  font-size: 10px;
+  color: var(--text-secondary);
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* Right Pane: Compact Sequence Ladder + ASN.1 IE Tree */
+.rrc-detail-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--bg-inset);
+}
+
+.rrc-ladder {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-panel);
+  flex-shrink: 0;
+}
+
+.rrc-ladder-cols {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  text-align: center;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding-bottom: 4px;
+  border-bottom: 1px dashed var(--border-hairline);
+  margin-bottom: 4px;
+}
+
+.rrc-ladder-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rrc-ladder-row {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  align-items: center;
+  width: 100%;
+  padding: 2px 4px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  cursor: pointer;
+  font-size: 9.5px;
+  text-align: center;
+}
+
+.rrc-ladder-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.rrc-ladder-row--active {
+  background: rgba(34, 211, 238, 0.08);
+  border-color: rgba(34, 211, 238, 0.4);
+}
+
+.rrc-ladder-arrow {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.rrc-ladder-arrow--ue-src {
+  grid-column: 1 / 5;
+}
+
+.rrc-ladder-arrow--ue-tgt {
+  grid-column: 1 / 7;
+}
+
+.rrc-ladder-arrow--internal {
+  grid-column: 1 / 5;
+  text-align: left;
+}
+
+.rrc-asn1-tree {
+  padding: 6px 8px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  flex: 1;
+  min-height: 0;
+}
+
+.asn1-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 8px;
+  margin-bottom: 4px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--border-hairline);
+  font-weight: 600;
+}
+
+.asn1-meta {
+  font-size: 9.5px;
+  font-weight: 400;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.asn1-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.asn1-line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.asn1-key {
+  color: var(--text-muted);
+}
+
+.asn1-brace {
+  color: var(--text-dim);
+}
+
+.asn1-str {
+  color: var(--text-primary);
+}
+
 .scope-legend {
   display: flex;
   align-items: center;
@@ -1416,6 +1695,21 @@ body,
     display: none;
   }
 
+  .rrc-inspector-grid {
+    grid-template-columns: minmax(0, 1fr);
+    overflow: visible;
+  }
+
+  .rrc-table-pane {
+    border-right: none;
+    border-bottom: 1px solid var(--border-hairline);
+    max-height: 190px;
+  }
+
+  .rrc-detail-pane {
+    max-height: 220px;
+  }
+
   .event-pane {
     height: 220px;
   }
@@ -1454,6 +1748,25 @@ body,
 
   .canvas-meta-right {
     display: none;
+  }
+
+  .dock-tabs {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .dock-tab {
+    justify-content: center;
+    padding: 0 4px;
+    font-size: 9.5px;
+  }
+
+  .rrc-table-head,
+  .rrc-row {
+    grid-template-columns: 42px 36px 52px minmax(0, 1fr) 48px;
+    gap: 4px;
+    font-size: 9.5px;
   }
 
   .kpi-cards-grid {
