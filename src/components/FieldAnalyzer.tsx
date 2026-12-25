@@ -22,7 +22,6 @@ import {
   type RfFaultEvent,
   type RfFaultType,
 } from '../lib/rfDiagnostics'
-import { triggerJsonDownload } from '../lib/rrcSignaling'
 import {
   SAMPLE_FIELD_TRACES,
   getSampleFieldTraceById,
@@ -108,6 +107,14 @@ function triggerTextDownload(
   URL.revokeObjectURL(url)
 }
 
+const DOWNSAMPLE_THRESHOLD = 1500
+const MAX_RENDERED_MARKERS = 1200
+const EAGER_TOOLTIP_THRESHOLD = 1000
+
+function buildSampleTooltipHtml(s: FieldSample): string {
+  return `<div class="leaflet-rf-tip"><strong>t=${s.timeS.toFixed(0)}s · PCI-${s.pci}</strong><br/>RSRP ${s.rsrpDbm.toFixed(1)} dBm${s.sinrDb !== null ? ` · SINR ${s.sinrDb.toFixed(1)} dB` : ''}${s.dlMbps !== null ? ` · ${s.dlMbps.toFixed(1)} Mbps` : ''}</div>`
+}
+
 export function FieldAnalyzer() {
   const [selectedSampleId, setSelectedSampleId] = useState<string>(
     SAMPLE_FIELD_TRACES[0].id,
@@ -127,6 +134,7 @@ export function FieldAnalyzer() {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const mapContainerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<L.Map | null>(null)
+  const canvasRendererRef = useRef<L.Canvas | null>(null)
   const routeLayerRef = useRef<L.LayerGroup | null>(null)
   const faultLayerRef = useRef<L.LayerGroup | null>(null)
   const cursorMarkerRef = useRef<L.CircleMarker | null>(null)
@@ -141,9 +149,15 @@ export function FieldAnalyzer() {
     return getSampleFieldTraceById(selectedSampleId).log
   }, [uploadedLog, selectedSampleId])
 
+  // Diagnostics ALWAYS run on 100% of raw samples regardless of map display downsampling
   const analysis = useMemo(() => analyzeFieldDriveLog(activeLog), [activeLog])
   const { samples } = activeLog
   const { kpis, faults } = analysis
+
+  const isDisplayDownsampled = samples.length > DOWNSAMPLE_THRESHOLD
+  const markerStride = isDisplayDownsampled
+    ? Math.ceil(samples.length / MAX_RENDERED_MARKERS)
+    : 1
 
   const safeIdx =
     samples.length > 0 ? Math.max(0, Math.min(samples.length - 1, selectedIdx)) : 0
@@ -170,16 +184,20 @@ export function FieldAnalyzer() {
     }
   }, [])
 
-  // Initialize Leaflet map once with CartoDB Positron daylight-editorial tiles
+  // Initialize Leaflet map once with preferCanvas + shared L.canvas({ padding: 0.5 }) renderer
   useEffect(() => {
     const el = mapContainerRef.current
     if (!el || mapRef.current) return
+
+    const canvasRenderer = L.canvas({ padding: 0.5 })
+    canvasRendererRef.current = canvasRenderer
 
     const map = L.map(el, {
       center: [37.785, -122.4],
       zoom: 15,
       zoomControl: true,
       preferCanvas: true,
+      renderer: canvasRenderer,
     })
 
     // Keyless OpenStreetMap tiles styled into a crisp daylight-editorial Positron look via .leaflet-tile-pane CSS filter
@@ -194,12 +212,12 @@ export function FieldAnalyzer() {
     faultLayerRef.current = L.layerGroup().addTo(map)
 
     const cursor = L.circleMarker([37.785, -122.4], {
+      renderer: canvasRenderer,
       radius: 8,
       color: '#0b0d10',
       weight: 2.5,
       fillColor: '#22d3ee',
       fillOpacity: 1,
-      pane: 'markerPane',
     }).addTo(map)
     cursorMarkerRef.current = cursor
 
@@ -214,6 +232,7 @@ export function FieldAnalyzer() {
       resizeObserver.disconnect()
       map.remove()
       mapRef.current = null
+      canvasRendererRef.current = null
       routeLayerRef.current = null
       faultLayerRef.current = null
       cursorMarkerRef.current = null
@@ -225,67 +244,130 @@ export function FieldAnalyzer() {
     fitMapToLog(activeLog)
   }, [activeLog, fitMapToLog])
 
-  // Render color-coded GPS route segments + clickable sample dots
+  // Render color-coded GPS route segments + clickable sample dots on shared Canvas renderer
   useEffect(() => {
     const group = routeLayerRef.current
-    if (!group) return
+    const renderer = canvasRendererRef.current
+    if (!group || !renderer) return
     group.clearLayers()
     if (samples.length === 0) return
 
     const uniquePcis = activeLog.summary.uniquePcis
+    const lineStride =
+      samples.length > 4000 ? Math.ceil(samples.length / 4000) : 1
 
     // Subtle dark editorial casing under the colored segments for high contrast on Positron tiles
-    L.polyline(
-      samples.map((s) => [s.lat, s.lon] as [number, number]),
-      {
-        color: '#0f172a',
-        weight: 6,
-        opacity: 0.22,
-        interactive: false,
-      },
-    ).addTo(group)
+    const casingCoords: [number, number][] = []
+    for (let i = 0; i < samples.length; i += lineStride) {
+      casingCoords.push([samples[i].lat, samples[i].lon])
+    }
+    if ((samples.length - 1) % lineStride !== 0) {
+      const last = samples[samples.length - 1]
+      casingCoords.push([last.lat, last.lon])
+    }
 
-    for (let i = 1; i < samples.length; i++) {
-      const prev = samples[i - 1]
-      const curr = samples[i]
-      const col = getMetricColor(curr, mapMetric, uniquePcis)
-      L.polyline(
-        [
-          [prev.lat, prev.lon],
-          [curr.lat, curr.lon],
-        ],
-        {
-          color: col,
+    L.polyline(casingCoords, {
+      renderer,
+      color: '#0f172a',
+      weight: 6,
+      opacity: 0.22,
+      interactive: false,
+    }).addTo(group)
+
+    // Batch consecutive same-color route segments into contiguous polylines for fast canvas rendering
+    if (samples.length > 1) {
+      let runColor = getMetricColor(samples[1], mapMetric, uniquePcis)
+      let runCoords: [number, number][] = [[samples[0].lat, samples[0].lon]]
+
+      for (let i = lineStride; i < samples.length; i += lineStride) {
+        const curr = samples[i]
+        const col = getMetricColor(curr, mapMetric, uniquePcis)
+        if (col === runColor) {
+          runCoords.push([curr.lat, curr.lon])
+        } else {
+          if (runCoords.length >= 2) {
+            L.polyline(runCoords, {
+              renderer,
+              color: runColor,
+              weight: 4,
+              opacity: 0.92,
+              interactive: false,
+            }).addTo(group)
+          }
+          const prevPt = runCoords[runCoords.length - 1]
+          runColor = col
+          runCoords = [prevPt, [curr.lat, curr.lon]]
+        }
+      }
+      const last = samples[samples.length - 1]
+      const lastPt = runCoords[runCoords.length - 1]
+      if (lastPt[0] !== last.lat || lastPt[1] !== last.lon) {
+        runCoords.push([last.lat, last.lon])
+      }
+      if (runCoords.length >= 2) {
+        L.polyline(runCoords, {
+          renderer,
+          color: runColor,
           weight: 4,
           opacity: 0.92,
           interactive: false,
-        },
-      ).addTo(group)
+        }).addTo(group)
+      }
     }
 
-    // Interactive sample dots (every sample when <= 250, thinned cleanly for huge logs)
-    const stride = samples.length > 300 ? Math.ceil(samples.length / 250) : 1
-    for (let i = 0; i < samples.length; i += stride) {
-      const s = samples[i]
+    // Interactive sample breadcrumb dots using adaptive stride (<= 1,200 markers on large logs)
+    // Avoid eager tooltip allocation when samples.length > 1000; bind lazily on first hover
+    const useLazyTooltips = samples.length > EAGER_TOOLTIP_THRESHOLD
+    const dotRadius = isDisplayDownsampled ? 3.5 : 4.5
+
+    const addSampleDot = (s: FieldSample) => {
       const col = getMetricColor(s, mapMetric, uniquePcis)
       const dot = L.circleMarker([s.lat, s.lon], {
-        radius: 4.5,
+        renderer,
+        radius: dotRadius,
         color: '#ffffff',
         weight: 1,
         fillColor: col,
         fillOpacity: 0.95,
       })
-      dot.bindTooltip(
-        `<div class="leaflet-rf-tip"><strong>t=${s.timeS.toFixed(0)}s · PCI-${s.pci}</strong><br/>RSRP ${s.rsrpDbm.toFixed(1)} dBm${s.sinrDb !== null ? ` · SINR ${s.sinrDb.toFixed(1)} dB` : ''}${s.dlMbps !== null ? ` · ${s.dlMbps.toFixed(1)} Mbps` : ''}</div>`,
-        { direction: 'top', offset: [0, -6] },
-      )
+
+      if (useLazyTooltips) {
+        dot.on('mouseover', () => {
+          if (!dot.getTooltip()) {
+            dot.bindTooltip(buildSampleTooltipHtml(s), {
+              direction: 'top',
+              offset: [0, -6],
+            })
+            dot.openTooltip()
+          }
+        })
+      } else {
+        dot.bindTooltip(buildSampleTooltipHtml(s), {
+          direction: 'top',
+          offset: [0, -6],
+        })
+      }
+
       dot.on('click', () => {
         setIsPlaying(false)
         setSelectedIdx(s.index)
       })
       dot.addTo(group)
     }
-  }, [samples, activeLog.summary.uniquePcis, mapMetric])
+
+    for (let i = 0; i < samples.length; i += markerStride) {
+      addSampleDot(samples[i])
+    }
+    if (samples.length > 1 && (samples.length - 1) % markerStride !== 0) {
+      addSampleDot(samples[samples.length - 1])
+    }
+  }, [
+    samples,
+    activeLog.summary.uniquePcis,
+    mapMetric,
+    isDisplayDownsampled,
+    markerStride,
+  ])
 
   // Render clickable RF Fault markers on the Leaflet map
   useEffect(() => {
@@ -504,13 +586,16 @@ export function FieldAnalyzer() {
     ctx.stroke()
     ctx.setLineDash([])
 
+    // Adaptive chart stride keeps scrubbing 20,000+ points locked at 60fps
+    const chartStride = Math.max(1, Math.floor(samples.length / (plotW * 2)))
+
     // SINR trace (amber)
     if (samples.length > 1) {
       ctx.strokeStyle = '#f59e0b'
       ctx.lineWidth = 1.4
       ctx.beginPath()
       let down = false
-      for (let i = 0; i < samples.length; i++) {
+      for (let i = 0; i < samples.length; i += chartStride) {
         const s = samples[i].sinrDb
         if (s === null) {
           down = false
@@ -528,18 +613,33 @@ export function FieldAnalyzer() {
       ctx.stroke()
     }
 
-    // RSRP trace (cyan, turns red below -110 dBm)
+    // RSRP trace (cyan, turns red below -110 dBm) batched by contiguous color runs
     if (samples.length > 1) {
       ctx.lineWidth = 2
-      for (let i = 1; i < samples.length; i++) {
-        const prev = samples[i - 1]
+      let activeCol = samples[0].rsrpDbm < -110 ? '#ef4444' : '#22d3ee'
+      ctx.strokeStyle = activeCol
+      ctx.beginPath()
+      ctx.moveTo(idxToX(0), rsrpToY(samples[0].rsrpDbm))
+
+      for (let i = chartStride; i < samples.length; i += chartStride) {
         const curr = samples[i]
-        ctx.strokeStyle = curr.rsrpDbm < -110 ? '#ef4444' : '#22d3ee'
-        ctx.beginPath()
-        ctx.moveTo(idxToX(i - 1), rsrpToY(prev.rsrpDbm))
-        ctx.lineTo(idxToX(i), rsrpToY(curr.rsrpDbm))
-        ctx.stroke()
+        const col = curr.rsrpDbm < -110 ? '#ef4444' : '#22d3ee'
+        const x = idxToX(i)
+        const y = rsrpToY(curr.rsrpDbm)
+        if (col === activeCol) {
+          ctx.lineTo(x, y)
+        } else {
+          ctx.lineTo(x, y)
+          ctx.stroke()
+          activeCol = col
+          ctx.strokeStyle = activeCol
+          ctx.beginPath()
+          ctx.moveTo(x, y)
+        }
       }
+      const last = samples[samples.length - 1]
+      ctx.lineTo(idxToX(samples.length - 1), rsrpToY(last.rsrpDbm))
+      ctx.stroke()
     }
 
     // Synchronized scrub cursor line
@@ -669,7 +769,11 @@ export function FieldAnalyzer() {
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '')
-    triggerJsonDownload(json, `cellscope-diagnostics-${slug || 'field'}.json`)
+    triggerTextDownload(
+      json,
+      `cellscope-diagnostics-${slug || 'field'}.json`,
+      'application/json;charset=utf-8;',
+    )
   }
 
   const handleTogglePlay = () => {
@@ -1046,6 +1150,15 @@ export function FieldAnalyzer() {
             </div>
 
             <div className="field-map-actions">
+              {isDisplayDownsampled && (
+                <span
+                  id="field-canvas-badge"
+                  className="field-canvas-badge mono"
+                  title={`All ${samples.length.toLocaleString()} raw samples analyzed by RF diagnostics; map markers rendered on Canvas at 1/${markerStride} stride`}
+                >
+                  {samples.length.toLocaleString()} pts (canvas)
+                </span>
+              )}
               <button
                 type="button"
                 id="btn-fit-route"

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import type { FieldDriveLog, FieldSample } from '../fieldLogParser'
+import {
+  parseFieldDriveLog,
+  type FieldDriveLog,
+  type FieldSample,
+} from '../fieldLogParser'
 import {
   analyzeFieldDriveLog,
   computePercentile,
@@ -211,5 +215,83 @@ describe('Automated RF Fault Detectors (rfDiagnostics.ts)', () => {
     }
     expect(parsed.schema).toBe('cellscope-field-diagnostics-v4')
     expect(parsed.faults.length).toBe(urbanAnalysis.faults.length)
+  })
+
+  it('parses and runs full RF diagnostics on a 5,000-sample G-NetTrack log in under 500ms', () => {
+    const N = 5000
+    const lines: string[] = [
+      'Timestamp\tLongitude\tLatitude\tSpeed\tNetworkTech\tCellID\tPCI\tARFCN\tLevel\tQual\tSNR\tDL_bitrate\tUL_bitrate\tNCell1\tNRxLev1\tNPCI1\tNCell2\tNRxLev2\tNPCI2',
+    ]
+
+    const baseEpochMs = Date.UTC(2026, 4, 15, 8, 0, 0)
+    for (let i = 0; i < N; i++) {
+      const iso = new Date(baseEpochMs + i * 1000).toISOString()
+      const lat = 37.75 + i * 0.00008
+      const lon = -122.42 + Math.sin(i * 0.01) * 0.002
+      let pci = 101 + (Math.floor(i / 500) % 6)
+      let rsrp = -84 - (i % 15) * 0.6
+      let sinr = 14 - (i % 10) * 0.5
+      let dlKbps = 240_000
+      let n1Pci = pci + 1
+      let n1Rsrp = rsrp - 9
+      let n2Pci = pci + 2
+      let n2Rsrp = rsrp - 14
+
+      // Embed a Coverage Hole (samples 800..809)
+      if (i >= 800 && i <= 809) {
+        rsrp = -115.5
+        sinr = -3.2
+        dlKbps = 4_000
+        n1Rsrp = -109
+        n2Rsrp = -112
+      }
+      // Embed Pilot Pollution (samples 1800..1807)
+      else if (i >= 1800 && i <= 1807) {
+        rsrp = -88
+        sinr = -2.4
+        dlKbps = 18_000
+        n1Rsrp = -90
+        n2Rsrp = -91.5
+      }
+      // Embed Ping-Pong Handover (samples 2800..2806)
+      else if (i === 2802 || i === 2803) {
+        pci = 309
+      }
+      // Embed Too-Late Handover (samples 3800..3804)
+      else if (i >= 3800 && i <= 3802) {
+        pci = 401
+        rsrp = -104 - (i - 3800) * 4
+        sinr = 1 - (i - 3800) * 2
+        n1Pci = 402
+        n1Rsrp = -92
+      } else if (i === 3803) {
+        pci = 401
+        rsrp = -118.2
+        sinr = -7.4
+        n1Pci = 402
+        n1Rsrp = -90.5
+      }
+
+      lines.push(
+        `${iso}\t${lon.toFixed(6)}\t${lat.toFixed(6)}\t42.0\t5G\t50${pci}\t${pci}\t632000\t${rsrp.toFixed(1)}\t-10.0\t${sinr.toFixed(1)}\t${dlKbps}\t28000\t50${n1Pci}\t${n1Rsrp.toFixed(1)}\t${n1Pci}\t50${n2Pci}\t${n2Rsrp.toFixed(1)}\t${n2Pci}`,
+      )
+    }
+
+    const rawTsv = lines.join('\n')
+
+    const t0 = performance.now()
+    const parsed = parseFieldDriveLog(rawTsv, 'synthetic-5k-gnettrack.txt')
+    const analysis = analyzeFieldDriveLog(parsed)
+    const elapsedMs = performance.now() - t0
+
+    expect(parsed.sourceFormat).toBe('gnettrack')
+    expect(parsed.samples).toHaveLength(N)
+    expect(analysis.kpis.sampleCount).toBe(N)
+    expect(analysis.kpis.totalDistanceKm).toBeGreaterThan(20)
+    expect(analysis.kpis.faultCounts.coverageHole).toBeGreaterThanOrEqual(1)
+    expect(analysis.kpis.faultCounts.pilotPollution).toBeGreaterThanOrEqual(1)
+    expect(analysis.kpis.faultCounts.pingPong).toBeGreaterThanOrEqual(1)
+    expect(analysis.kpis.faultCounts.tooLateHo).toBeGreaterThanOrEqual(1)
+    expect(elapsedMs).toBeLessThan(500)
   })
 })
