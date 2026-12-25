@@ -701,6 +701,7 @@ export function App() {
         rlfThresholdDbm={config.rlfThresholdDbm}
         durationS={durationS}
         currentTimeS={simTimeMs / 1000}
+        isPlaying={isPlaying}
         highlightedTimeS={highlightedTimeS}
         onHighlightTime={setHighlightedTimeS}
       />

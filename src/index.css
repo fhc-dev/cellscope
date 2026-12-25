@@ -1134,7 +1134,10 @@ body,
   }
 
   .canvas-stage {
-    height: 360px;
+    width: 100%;
+    aspect-ratio: 800 / 480;
+    height: auto;
+    max-height: 440px;
     flex: none;
   }
 
@@ -1160,5 +1163,41 @@ body,
 
   .event-pane {
     height: 220px;
+  }
+}
+
+@media (max-width: 640px) {
+  .scenario-picker {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .instrument-select {
+    min-width: 0;
+    width: 100%;
+    text-overflow: ellipsis;
+  }
+
+  .canvas-stage {
+    width: 100%;
+    aspect-ratio: 800 / 480;
+    height: auto;
+    min-height: 0;
+    max-height: none;
+  }
+
+  .canvas-legend {
+    position: static;
+    width: 100%;
+    padding: 5px 10px;
+    background: var(--bg-panel);
+    border: none;
+    border-top: 1px solid var(--border-hairline);
+    border-radius: 0;
+    pointer-events: auto;
+  }
+
+  .canvas-meta-right {
+    display: none;
   }
 }

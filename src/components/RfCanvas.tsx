@@ -40,8 +40,13 @@ interface RfCanvasProps {
   replayTrail?: readonly Point2D[]
 }
 
-const HEATMAP_GRID_W = 160
-const HEATMAP_GRID_H = 96
+// 2.5x finer offscreen heatmap grid when idle/playing; coarser fallback while actively dragging geometry for 60fps
+const HEATMAP_FINE_W = 400
+const HEATMAP_FINE_H = 240
+const HEATMAP_DRAG_W = 160
+const HEATMAP_DRAG_H = 96
+
+const COMPACT_WIDTH_THRESHOLD = 560
 
 const SERVING_CELL_RGB: [number, number, number][] = [
   [34, 211, 238], // cyan
@@ -131,6 +136,9 @@ export function RfCanvas({
   const [stageSize, setStageSize] = useState({ width: 960, height: 540 })
   const [cursorStyle, setCursorStyle] = useState<string>('crosshair')
   const [probe, setProbe] = useState<ProbeInfo | null>(null)
+  const [isDraggingGeometry, setIsDraggingGeometry] = useState(false)
+
+  const isCompact = stageSize.width < COMPACT_WIDTH_THRESHOLD
 
   // Observe container resize for crisp HiDPI canvas scaling
   useEffect(() => {
@@ -153,17 +161,17 @@ export function RfCanvas({
 
   // Compute letterboxed world-to-screen transform keeping strict 1:1 meter aspect ratio
   const viewport = useMemo(() => {
-    const padX = 28
-    const padY = 24
+    const padX = isCompact ? 16 : 28
+    const padY = isCompact ? 14 : 24
     const availW = Math.max(stageSize.width - padX * 2, 100)
-    const availH = Math.max(stageSize.height - padY * 2, 100)
+    const availH = Math.max(stageSize.height - padY * 2, 80)
     const scale = Math.min(availW / WORLD_WIDTH_M, availH / WORLD_HEIGHT_M)
     const drawW = WORLD_WIDTH_M * scale
     const drawH = WORLD_HEIGHT_M * scale
     const originX = (stageSize.width - drawW) / 2
     const originY = (stageSize.height - drawH) / 2
     return { scale, drawW, drawH, originX, originY }
-  }, [stageSize.width, stageSize.height])
+  }, [stageSize.width, stageSize.height, isCompact])
 
   const worldToScreen = useCallback(
     (wx: number, wy: number) => ({
@@ -181,37 +189,42 @@ export function RfCanvas({
     [viewport],
   )
 
-  // Precompute RF heatmap onto offscreen canvas whenever towers, obstacles, mode, or RLF threshold change
+  // Precompute RF heatmap onto offscreen canvas whenever towers, obstacles, mode, RLF threshold, or drag state change
   useEffect(() => {
     if (heatmapMode === 'off' || towers.length === 0) return
+
+    const gridW = isDraggingGeometry ? HEATMAP_DRAG_W : HEATMAP_FINE_W
+    const gridH = isDraggingGeometry ? HEATMAP_DRAG_H : HEATMAP_FINE_H
 
     let off = offscreenRef.current
     if (!off) {
       off = document.createElement('canvas')
-      off.width = HEATMAP_GRID_W
-      off.height = HEATMAP_GRID_H
       offscreenRef.current = off
+    }
+    if (off.width !== gridW || off.height !== gridH) {
+      off.width = gridW
+      off.height = gridH
     }
 
     const ctx = off.getContext('2d')
     if (!ctx) return
 
-    const imageData = ctx.createImageData(HEATMAP_GRID_W, HEATMAP_GRID_H)
+    const imageData = ctx.createImageData(gridW, gridH)
     const data = imageData.data
 
     const towerIndexMap = new Map<string, number>()
     towers.forEach((t, idx) => towerIndexMap.set(t.id, idx))
 
-    const stepX = WORLD_WIDTH_M / HEATMAP_GRID_W
-    const stepY = WORLD_HEIGHT_M / HEATMAP_GRID_H
+    const stepX = WORLD_WIDTH_M / gridW
+    const stepY = WORLD_HEIGHT_M / gridH
 
-    for (let gy = 0; gy < HEATMAP_GRID_H; gy++) {
+    for (let gy = 0; gy < gridH; gy++) {
       const wy = (gy + 0.5) * stepY
-      for (let gx = 0; gx < HEATMAP_GRID_W; gx++) {
+      for (let gx = 0; gx < gridW; gx++) {
         const wx = (gx + 0.5) * stepX
         const cells = measureAllCells(towers, { x: wx, y: wy }, obstacles)
         const best = cells[0]
-        const offset = (gy * HEATMAP_GRID_W + gx) * 4
+        const offset = (gy * gridW + gx) * 4
 
         if (!best) {
           data[offset + 3] = 0
@@ -253,7 +266,7 @@ export function RfCanvas({
     }
 
     ctx.putImageData(imageData, 0, 0)
-  }, [towers, obstacles, heatmapMode, rlfThresholdDbm])
+  }, [towers, obstacles, heatmapMode, rlfThresholdDbm, isDraggingGeometry])
 
   // Render full 2D hardware RF canvas
   useEffect(() => {
@@ -283,19 +296,21 @@ export function RfCanvas({
     ctx.fillStyle = '#0d1015'
     ctx.fillRect(originX, originY, drawW, drawH)
 
-    // 1. Offscreen RF Heatmap overlay
+    // 1. Offscreen RF Heatmap overlay (high-quality bilinear smoothing for crisp shadow edges)
     if (heatmapMode !== 'off' && offscreenRef.current) {
       ctx.save()
       ctx.beginPath()
       ctx.rect(originX, originY, drawW, drawH)
       ctx.clip()
       ctx.imageSmoothingEnabled = true
+      ctx.imageSmoothingQuality = 'high'
       ctx.drawImage(offscreenRef.current, originX, originY, drawW, drawH)
       ctx.restore()
     }
 
     // 2. Crisp 1px Coordinate Grid (25m minor, 100m major)
     ctx.lineWidth = 1
+    const labelStep = isCompact ? 200 : 100
     for (let x = 0; x <= WORLD_WIDTH_M; x += 25) {
       const sx = Math.round(originX + x * scale) + 0.5
       const isMajor = x % 100 === 0
@@ -307,11 +322,14 @@ export function RfCanvas({
       ctx.lineTo(sx, originY + drawH)
       ctx.stroke()
 
-      if (isMajor && x > 0 && x < WORLD_WIDTH_M) {
+      if (x % labelStep === 0 && x > 0 && x < WORLD_WIDTH_M) {
         ctx.fillStyle = '#5d6776'
-        ctx.font = '10px "JetBrains Mono", monospace'
+        ctx.font = isCompact
+          ? '8.5px "JetBrains Mono", monospace'
+          : '10px "JetBrains Mono", monospace'
         ctx.textAlign = 'center'
-        ctx.fillText(`${x}m`, sx, originY - 6)
+        ctx.textBaseline = 'alphabetic'
+        ctx.fillText(`${x}m`, sx, originY - 4)
       }
     }
 
@@ -326,11 +344,14 @@ export function RfCanvas({
       ctx.lineTo(originX + drawW, sy)
       ctx.stroke()
 
-      if (isMajor && y > 0 && y < WORLD_HEIGHT_M) {
+      if (y % labelStep === 0 && y > 0 && y < WORLD_HEIGHT_M) {
         ctx.fillStyle = '#5d6776'
-        ctx.font = '10px "JetBrains Mono", monospace'
+        ctx.font = isCompact
+          ? '8.5px "JetBrains Mono", monospace'
+          : '10px "JetBrains Mono", monospace'
         ctx.textAlign = 'right'
-        ctx.fillText(`${y}`, originX - 5, sy + 3)
+        ctx.textBaseline = 'middle'
+        ctx.fillText(`${y}`, originX - 4, sy)
       }
     }
 
@@ -355,8 +376,8 @@ export function RfCanvas({
       ctx.strokeStyle = isReplayMode
         ? 'rgba(245, 158, 11, 0.7)'
         : 'rgba(230, 237, 243, 0.45)'
-      ctx.lineWidth = 1.5
-      ctx.setLineDash([5, 4])
+      ctx.lineWidth = isCompact ? 1.25 : 1.5
+      ctx.setLineDash(isCompact ? [4, 3] : [5, 4])
       ctx.beginPath()
       activeRoute.forEach((pt, idx) => {
         const { sx, sy } = worldToScreen(pt.x, pt.y)
@@ -373,21 +394,30 @@ export function RfCanvas({
         activeRoute[activeRoute.length - 1].y,
       )
       ctx.fillStyle = '#8b95a5'
-      ctx.font = '600 9px "JetBrains Mono", monospace'
+      ctx.font = isCompact
+        ? '600 7.5px "JetBrains Mono", monospace'
+        : '600 9px "JetBrains Mono", monospace'
       ctx.textAlign = 'center'
-      ctx.fillText('START', startPt.sx, startPt.sy - 8)
-      ctx.fillText('END', endPt.sx, endPt.sy - 8)
+      ctx.textBaseline = 'alphabetic'
+      ctx.fillText('START', startPt.sx, startPt.sy - (isCompact ? 6 : 8))
+      ctx.fillText('END', endPt.sx, endPt.sy - (isCompact ? 6 : 8))
 
       ctx.fillStyle = '#12161b'
       ctx.strokeStyle = '#8b95a5'
       ctx.lineWidth = 1.5
       ctx.beginPath()
-      ctx.arc(startPt.sx, startPt.sy, 3.5, 0, Math.PI * 2)
+      ctx.arc(startPt.sx, startPt.sy, isCompact ? 2.5 : 3.5, 0, Math.PI * 2)
       ctx.fill()
       ctx.stroke()
 
+      const endHalf = isCompact ? 2.25 : 3
       ctx.beginPath()
-      ctx.rect(endPt.sx - 3, endPt.sy - 3, 6, 6)
+      ctx.rect(
+        endPt.sx - endHalf,
+        endPt.sy - endHalf,
+        endHalf * 2,
+        endHalf * 2,
+      )
       ctx.fill()
       ctx.stroke()
       ctx.restore()
@@ -441,36 +471,53 @@ export function RfCanvas({
       ctx.lineWidth = 1.25
       ctx.strokeRect(sx, sy, sw, sh)
 
-      // Attenuation dB tag
+      // Attenuation dB tag (scaled cleanly for compact viewports to prevent collisions)
       const cx = sx + sw / 2
       const cy = sy + sh / 2
-      ctx.font = '600 10px "JetBrains Mono", monospace'
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
 
-      const dbLabel = `-${obs.attenuationDb} dB`
-      if (sw >= 66 && sh >= 32) {
-        ctx.fillStyle = '#d4dce6'
-        ctx.fillText(dbLabel, cx, cy - 6)
-        ctx.font = '500 9px "Inter", sans-serif'
-        ctx.fillStyle = '#8b95a5'
-        const matShort =
-          obs.material === 'heavy_urban'
-            ? 'URBAN BLDG'
-            : obs.material === 'concrete'
-              ? 'CONCRETE'
-              : 'GLASS'
-        ctx.fillText(matShort, cx, cy + 7)
+      const dbLabel = isCompact
+        ? `-${obs.attenuationDb}dB`
+        : `-${obs.attenuationDb} dB`
+
+      if (isCompact) {
+        ctx.font = '600 8px "JetBrains Mono", monospace'
+        if (sw >= 32 && sh >= 14) {
+          ctx.fillStyle = '#d4dce6'
+          ctx.fillText(dbLabel, cx, cy)
+        } else {
+          // Small pier/gantry: place label on side away from route centerline
+          const placeBelow = cy > originY + drawH / 2
+          const labelY = placeBelow ? sy + sh + 7 : sy - 7
+          ctx.fillStyle = '#9aa6b8'
+          ctx.fillText(dbLabel, cx, labelY)
+        }
       } else {
-        // Compact pill above small highway piers/barriers
-        ctx.fillStyle = 'rgba(11, 13, 16, 0.85)'
-        const tw = ctx.measureText(dbLabel).width + 8
-        ctx.fillRect(cx - tw / 2, sy - 16, tw, 13)
-        ctx.strokeStyle = '#2a313c'
-        ctx.lineWidth = 1
-        ctx.strokeRect(cx - tw / 2, sy - 16, tw, 13)
-        ctx.fillStyle = '#b4becd'
-        ctx.fillText(dbLabel, cx, sy - 9.5)
+        ctx.font = '600 10px "JetBrains Mono", monospace'
+        if (sw >= 66 && sh >= 32) {
+          ctx.fillStyle = '#d4dce6'
+          ctx.fillText(dbLabel, cx, cy - 6)
+          ctx.font = '500 9px "Inter", sans-serif'
+          ctx.fillStyle = '#8b95a5'
+          const matShort =
+            obs.material === 'heavy_urban'
+              ? 'URBAN BLDG'
+              : obs.material === 'concrete'
+                ? 'CONCRETE'
+                : 'GLASS'
+          ctx.fillText(matShort, cx, cy + 7)
+        } else {
+          // Compact pill above small highway piers/barriers
+          ctx.fillStyle = 'rgba(11, 13, 16, 0.85)'
+          const tw = ctx.measureText(dbLabel).width + 8
+          ctx.fillRect(cx - tw / 2, sy - 16, tw, 13)
+          ctx.strokeStyle = '#2a313c'
+          ctx.lineWidth = 1
+          ctx.strokeRect(cx - tw / 2, sy - 16, tw, 13)
+          ctx.fillStyle = '#b4becd'
+          ctx.fillText(dbLabel, cx, sy - 9.5)
+        }
       }
     })
 
@@ -492,18 +539,18 @@ export function RfCanvas({
         if (linkState === 'RLF_DROP') {
           ctx.strokeStyle = '#ef4444'
           ctx.setLineDash([4, 4])
-          ctx.lineWidth = 1.75
+          ctx.lineWidth = isCompact ? 1.5 : 1.75
         } else if (linkState === 'HO_PENDING') {
           ctx.strokeStyle = '#f59e0b'
-          ctx.lineWidth = 2
+          ctx.lineWidth = isCompact ? 1.6 : 2
         } else {
           ctx.strokeStyle = '#22d3ee'
-          ctx.lineWidth = 2
+          ctx.lineWidth = isCompact ? 1.6 : 2
         }
       } else {
         ctx.strokeStyle = 'rgba(245, 158, 11, 0.65)'
-        ctx.setLineDash([5, 5])
-        ctx.lineWidth = 1.25
+        ctx.setLineDash(isCompact ? [3, 4] : [5, 5])
+        ctx.lineWidth = isCompact ? 1 : 1.25
       }
 
       ctx.beginPath()
@@ -513,32 +560,60 @@ export function RfCanvas({
       ctx.setLineDash([])
 
       // Midpoint beam RSRP readout tag
-      if (meas && !isReplayMode) {
+      // On compact viewports (<560px), hide secondary neighbor midpoint pills to avoid overlap;
+      // show only a compact serving beam pill when the beam span is long enough to avoid UE/tower overlap.
+      const beamLenPx = Math.hypot(
+        ueScreen.sx - tScreen.sx,
+        ueScreen.sy - tScreen.sy,
+      )
+      const showBeamPill =
+        meas &&
+        !isReplayMode &&
+        (!isCompact || (isServing && beamLenPx >= 90))
+
+      if (showBeamPill && meas) {
         const mx = (tScreen.sx + ueScreen.sx) / 2
         const my = (tScreen.sy + ueScreen.sy) / 2
-        const wallNote =
-          meas.wallLossDb > 0.5 ? ` | -${meas.wallLossDb.toFixed(0)}dB` : ''
-        const beamText = `${meas.rsrpDbm.toFixed(1)} dBm${wallNote}`
-        ctx.font = '500 10px "JetBrains Mono", monospace'
-        const tw = ctx.measureText(beamText).width + 10
-        ctx.fillStyle = 'rgba(11, 13, 16, 0.9)'
-        ctx.fillRect(mx - tw / 2, my - 9, tw, 18)
-        ctx.strokeStyle = isServing
-          ? linkState === 'RLF_DROP'
-            ? '#ef4444'
-            : '#22d3ee'
-          : 'rgba(245, 158, 11, 0.5)'
-        ctx.lineWidth = 1
-        ctx.strokeRect(mx - tw / 2, my - 9, tw, 18)
 
-        ctx.fillStyle = isServing
-          ? linkState === 'RLF_DROP'
-            ? '#ef4444'
-            : '#22d3ee'
-          : '#f59e0b'
-        ctx.textAlign = 'center'
-        ctx.textBaseline = 'middle'
-        ctx.fillText(beamText, mx, my)
+        if (isCompact) {
+          const beamText = `${meas.rsrpDbm.toFixed(0)} dBm`
+          ctx.font = '600 8px "JetBrains Mono", monospace'
+          const tw = ctx.measureText(beamText).width + 6
+          const th = 13
+          ctx.fillStyle = 'rgba(11, 13, 16, 0.9)'
+          ctx.fillRect(mx - tw / 2, my - th / 2, tw, th)
+          ctx.strokeStyle = linkState === 'RLF_DROP' ? '#ef4444' : '#22d3ee'
+          ctx.lineWidth = 1
+          ctx.strokeRect(mx - tw / 2, my - th / 2, tw, th)
+          ctx.fillStyle = linkState === 'RLF_DROP' ? '#ef4444' : '#22d3ee'
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(beamText, mx, my + 0.5)
+        } else {
+          const wallNote =
+            meas.wallLossDb > 0.5 ? ` | -${meas.wallLossDb.toFixed(0)}dB` : ''
+          const beamText = `${meas.rsrpDbm.toFixed(1)} dBm${wallNote}`
+          ctx.font = '500 10px "JetBrains Mono", monospace'
+          const tw = ctx.measureText(beamText).width + 10
+          ctx.fillStyle = 'rgba(11, 13, 16, 0.9)'
+          ctx.fillRect(mx - tw / 2, my - 9, tw, 18)
+          ctx.strokeStyle = isServing
+            ? linkState === 'RLF_DROP'
+              ? '#ef4444'
+              : '#22d3ee'
+            : 'rgba(245, 158, 11, 0.5)'
+          ctx.lineWidth = 1
+          ctx.strokeRect(mx - tw / 2, my - 9, tw, 18)
+
+          ctx.fillStyle = isServing
+            ? linkState === 'RLF_DROP'
+              ? '#ef4444'
+              : '#22d3ee'
+            : '#f59e0b'
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(beamText, mx, my)
+        }
       }
       ctx.restore()
     })
@@ -549,6 +624,7 @@ export function RfCanvas({
       const isServing = tower.id === servingTowerId
       const isSelected = tower.id === selectedTowerId
       const band = BAND_PRESETS[tower.band]
+      const housingR = isCompact ? 8.5 : 12
 
       ctx.save()
 
@@ -558,7 +634,7 @@ export function RfCanvas({
         ctx.lineWidth = 1
         ctx.setLineDash([3, 2])
         ctx.beginPath()
-        ctx.arc(sx, sy, 18, 0, Math.PI * 2)
+        ctx.arc(sx, sy, isCompact ? 13 : 18, 0, Math.PI * 2)
         ctx.stroke()
         ctx.setLineDash([])
       }
@@ -570,47 +646,63 @@ export function RfCanvas({
           ? '#ef4444'
           : '#22d3ee'
         : '#f59e0b'
-      ctx.lineWidth = isServing ? 2 : 1.5
+      ctx.lineWidth = isServing ? (isCompact ? 1.6 : 2) : 1.4
       ctx.beginPath()
-      ctx.arc(sx, sy, 12, 0, Math.PI * 2)
+      ctx.arc(sx, sy, housingR, 0, Math.PI * 2)
       ctx.fill()
       ctx.stroke()
 
       // Precision triangle antenna glyph
+      const triTop = isCompact ? 4.2 : 6
+      const triBase = isCompact ? 3.5 : 5
       ctx.strokeStyle = '#e6edf3'
-      ctx.lineWidth = 1.4
+      ctx.lineWidth = isCompact ? 1.2 : 1.4
       ctx.beginPath()
-      ctx.moveTo(sx, sy - 6)
-      ctx.lineTo(sx - 5, sy + 5)
-      ctx.lineTo(sx + 5, sy + 5)
+      ctx.moveTo(sx, sy - triTop)
+      ctx.lineTo(sx - triBase, sy + triBase)
+      ctx.lineTo(sx + triBase, sy + triBase)
       ctx.closePath()
       ctx.stroke()
 
       ctx.fillStyle = isServing ? '#22d3ee' : '#f59e0b'
       ctx.beginPath()
-      ctx.arc(sx, sy - 6, 2, 0, Math.PI * 2)
+      ctx.arc(sx, sy - triTop, isCompact ? 1.5 : 2, 0, Math.PI * 2)
       ctx.fill()
 
-      // Tower PCI + Band Badge below tower
-      const badgeLabel = `PCI-${tower.pci} · ${band.shortLabel}`
-      ctx.font = '600 10px "JetBrains Mono", monospace'
-      const bw = ctx.measureText(badgeLabel).width + 10
-      const bx = sx - bw / 2
-      const by = sy + 16
+      // Tower PCI Badge (compact "PCI-101" on narrow viewports to prevent collisions)
+      const badgeLabel = isCompact
+        ? `PCI-${tower.pci}`
+        : `PCI-${tower.pci} · ${band.shortLabel}`
+      ctx.font = isCompact
+        ? '600 8.5px "JetBrains Mono", monospace'
+        : '600 10px "JetBrains Mono", monospace'
+      const badgePad = isCompact ? 6 : 10
+      const bh = isCompact ? 13 : 17
+      const bw = ctx.measureText(badgeLabel).width + badgePad
+
+      // Flip badge above tower if near bottom of field so it never clips outside bounds
+      const placeAbove = sy + housingR + bh + 6 > originY + drawH
+      const rawBx = sx - bw / 2
+      const bx = Math.max(
+        originX + 2,
+        Math.min(originX + drawW - bw - 2, rawBx),
+      )
+      const by = placeAbove ? sy - housingR - bh - 4 : sy + housingR + 4
+
       ctx.fillStyle = 'rgba(11, 13, 16, 0.94)'
-      ctx.fillRect(bx, by, bw, 17)
+      ctx.fillRect(bx, by, bw, bh)
       ctx.strokeStyle = isSelected
         ? '#e6edf3'
         : isServing
           ? 'rgba(34, 211, 238, 0.65)'
           : '#2b3340'
       ctx.lineWidth = 1
-      ctx.strokeRect(bx, by, bw, 17)
+      ctx.strokeRect(bx, by, bw, bh)
 
       ctx.fillStyle = isServing ? '#22d3ee' : '#e6edf3'
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
-      ctx.fillText(badgeLabel, sx, by + 8.5)
+      ctx.fillText(badgeLabel, bx + bw / 2, by + bh / 2 + 0.5)
       ctx.restore()
     })
 
@@ -623,68 +715,99 @@ export function RfCanvas({
           ? '#f59e0b'
           : '#22d3ee'
 
+    const ueReticleR = isCompact ? 7.5 : 11
+    const ueCrossOut = isCompact ? 10.5 : 15
+    const ueCrossIn = isCompact ? 4.5 : 7
+
     // Precision crosshair reticle around UE
     ctx.strokeStyle = ueColor
-    ctx.lineWidth = 1.25
+    ctx.lineWidth = isCompact ? 1.1 : 1.25
     ctx.beginPath()
-    ctx.arc(ueScreen.sx, ueScreen.sy, 11, 0, Math.PI * 2)
+    ctx.arc(ueScreen.sx, ueScreen.sy, ueReticleR, 0, Math.PI * 2)
     ctx.stroke()
 
     ctx.beginPath()
-    ctx.moveTo(ueScreen.sx - 15, ueScreen.sy)
-    ctx.lineTo(ueScreen.sx - 7, ueScreen.sy)
-    ctx.moveTo(ueScreen.sx + 7, ueScreen.sy)
-    ctx.lineTo(ueScreen.sx + 15, ueScreen.sy)
-    ctx.moveTo(ueScreen.sx, ueScreen.sy - 15)
-    ctx.lineTo(ueScreen.sx, ueScreen.sy - 7)
-    ctx.moveTo(ueScreen.sx, ueScreen.sy + 7)
-    ctx.lineTo(ueScreen.sx, ueScreen.sy + 15)
+    ctx.moveTo(ueScreen.sx - ueCrossOut, ueScreen.sy)
+    ctx.lineTo(ueScreen.sx - ueCrossIn, ueScreen.sy)
+    ctx.moveTo(ueScreen.sx + ueCrossIn, ueScreen.sy)
+    ctx.lineTo(ueScreen.sx + ueCrossOut, ueScreen.sy)
+    ctx.moveTo(ueScreen.sx, ueScreen.sy - ueCrossOut)
+    ctx.lineTo(ueScreen.sx, ueScreen.sy - ueCrossIn)
+    ctx.moveTo(ueScreen.sx, ueScreen.sy + ueCrossIn)
+    ctx.lineTo(ueScreen.sx, ueScreen.sy + ueCrossOut)
     ctx.stroke()
 
     ctx.fillStyle = ueColor
     ctx.beginPath()
-    ctx.arc(ueScreen.sx, ueScreen.sy, 4.5, 0, Math.PI * 2)
+    ctx.arc(ueScreen.sx, ueScreen.sy, isCompact ? 3.2 : 4.5, 0, Math.PI * 2)
     ctx.fill()
 
-    // UE Tag
-    ctx.font = '700 10px "JetBrains Mono", monospace'
+    // UE Tag (clamped & flipped cleanly below when near top edge or close beneath a tower)
+    ctx.font = isCompact
+      ? '700 8px "JetBrains Mono", monospace'
+      : '700 10px "JetBrains Mono", monospace'
     const ueTag = isReplayMode ? 'UE [CSV]' : 'UE'
-    const utw = ctx.measureText(ueTag).width + 8
+    const utw = ctx.measureText(ueTag).width + (isCompact ? 6 : 8)
+    const uth = isCompact ? 12 : 15
+    const towerCloseAbove =
+      isCompact &&
+      towers.some((t) => {
+        const ts = worldToScreen(t.x, t.y)
+        return (
+          Math.abs(ts.sx - ueScreen.sx) < 52 &&
+          ts.sy < ueScreen.sy &&
+          ueScreen.sy - ts.sy < 60
+        )
+      })
+    const ueTagBelow =
+      towerCloseAbove || ueScreen.sy - ueCrossOut - uth - 4 < originY + 2
+    const utx = Math.max(
+      originX + 2,
+      Math.min(originX + drawW - utw - 2, ueScreen.sx - utw / 2),
+    )
+    const uty = ueTagBelow
+      ? ueScreen.sy + ueCrossOut + 3
+      : ueScreen.sy - ueCrossOut - uth - 3
+
     ctx.fillStyle = 'rgba(11, 13, 16, 0.94)'
-    ctx.fillRect(ueScreen.sx - utw / 2, ueScreen.sy - 28, utw, 15)
+    ctx.fillRect(utx, uty, utw, uth)
     ctx.strokeStyle = ueColor
     ctx.lineWidth = 1
-    ctx.strokeRect(ueScreen.sx - utw / 2, ueScreen.sy - 28, utw, 15)
+    ctx.strokeRect(utx, uty, utw, uth)
     ctx.fillStyle = '#e6edf3'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.fillText(ueTag, ueScreen.sx, ueScreen.sy - 20.5)
+    ctx.fillText(ueTag, utx + utw / 2, uty + uth / 2 + 0.5)
     ctx.restore()
 
     // 8. Physical Scale Bar (100 m) in top-right of field
     const barMeters = 100
     const barPx = barMeters * scale
-    const barX = originX + drawW - barPx - 14
-    const barY = originY + 20
+    const barPadX = isCompact ? 5 : 8
+    const barH = isCompact ? 19 : 24
+    const barX = originX + drawW - barPx - (isCompact ? 10 : 14)
+    const barY = originY + (isCompact ? 14 : 20)
 
     ctx.save()
     ctx.fillStyle = 'rgba(11, 13, 16, 0.85)'
-    ctx.fillRect(barX - 8, barY - 12, barPx + 16, 24)
+    ctx.fillRect(barX - barPadX, barY - (isCompact ? 9 : 12), barPx + barPadX * 2, barH)
     ctx.strokeStyle = '#222831'
     ctx.lineWidth = 1
-    ctx.strokeRect(barX - 8, barY - 12, barPx + 16, 24)
+    ctx.strokeRect(barX - barPadX, barY - (isCompact ? 9 : 12), barPx + barPadX * 2, barH)
 
     ctx.strokeStyle = '#e6edf3'
-    ctx.lineWidth = 1.5
+    ctx.lineWidth = isCompact ? 1.25 : 1.5
     ctx.beginPath()
     ctx.moveTo(barX, barY + 2)
-    ctx.lineTo(barX, barY + 6)
-    ctx.lineTo(barX + barPx, barY + 6)
+    ctx.lineTo(barX, barY + (isCompact ? 5 : 6))
+    ctx.lineTo(barX + barPx, barY + (isCompact ? 5 : 6))
     ctx.lineTo(barX + barPx, barY + 2)
     ctx.stroke()
 
     ctx.fillStyle = '#b4becd'
-    ctx.font = '500 10px "JetBrains Mono", monospace'
+    ctx.font = isCompact
+      ? '500 8.5px "JetBrains Mono", monospace'
+      : '500 10px "JetBrains Mono", monospace'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'alphabetic'
     ctx.fillText(`${barMeters} m`, barX + barPx / 2, barY)
@@ -694,6 +817,8 @@ export function RfCanvas({
   }, [
     stageSize,
     viewport,
+    isCompact,
+    isDraggingGeometry,
     heatmapMode,
     towers,
     obstacles,
@@ -781,6 +906,10 @@ export function RfCanvas({
     dragRef.current = target
     setCursorStyle('grabbing')
 
+    if (target.kind === 'tower' || target.kind === 'obstacle') {
+      setIsDraggingGeometry(true)
+    }
+
     if (target.kind === 'tower') {
       onSelectTower(target.id)
     }
@@ -843,9 +972,10 @@ export function RfCanvas({
     }
   }
 
-  const handlePointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+  const endDrag = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (dragRef.current) {
       dragRef.current = null
+      setIsDraggingGeometry(false)
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId)
       }
@@ -919,69 +1049,70 @@ export function RfCanvas({
           style={{ cursor: cursorStyle }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
           onPointerLeave={handlePointerLeave}
         />
-
-        {heatmapMode === 'rsrp' && (
-          <div className="canvas-legend">
-            <span className="legend-title">RSRP</span>
-            <div className="legend-gradient legend-gradient--rsrp" />
-            <div className="legend-ticks">
-              <span>-120</span>
-              <span>-90</span>
-              <span>-60 dBm</span>
-            </div>
-          </div>
-        )}
-
-        {heatmapMode === 'sinr' && (
-          <div className="canvas-legend">
-            <span className="legend-title">SINR</span>
-            <div className="legend-gradient legend-gradient--sinr" />
-            <div className="legend-ticks">
-              <span>-8</span>
-              <span>+8</span>
-              <span>+25 dB</span>
-            </div>
-          </div>
-        )}
-
-        {heatmapMode === 'serving' && (
-          <div className="canvas-legend">
-            <span className="legend-title">Dominant Cell</span>
-            <div className="legend-ticks">
-              {towers.map((t, i) => {
-                const [r, g, b] = SERVING_CELL_RGB[i % SERVING_CELL_RGB.length]
-                return (
-                  <span
-                    key={t.id}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 4,
-                    }}
-                  >
-                    <span
-                      style={{
-                        width: 8,
-                        height: 8,
-                        background: `rgb(${r}, ${g}, ${b})`,
-                        display: 'inline-block',
-                      }}
-                    />
-                    PCI-{t.pci}
-                  </span>
-                )
-              })}
-            </div>
-          </div>
-        )}
 
         <div className="canvas-hint">
           Drag towers, walls, or UE directly on field
         </div>
       </div>
+
+      {heatmapMode === 'rsrp' && (
+        <div className="canvas-legend">
+          <span className="legend-title">RSRP</span>
+          <div className="legend-gradient legend-gradient--rsrp" />
+          <div className="legend-ticks">
+            <span>-120</span>
+            <span>-90</span>
+            <span>-60 dBm</span>
+          </div>
+        </div>
+      )}
+
+      {heatmapMode === 'sinr' && (
+        <div className="canvas-legend">
+          <span className="legend-title">SINR</span>
+          <div className="legend-gradient legend-gradient--sinr" />
+          <div className="legend-ticks">
+            <span>-8</span>
+            <span>+8</span>
+            <span>+25 dB</span>
+          </div>
+        </div>
+      )}
+
+      {heatmapMode === 'serving' && (
+        <div className="canvas-legend">
+          <span className="legend-title">Dominant Cell</span>
+          <div className="legend-ticks">
+            {towers.map((t, i) => {
+              const [r, g, b] = SERVING_CELL_RGB[i % SERVING_CELL_RGB.length]
+              return (
+                <span
+                  key={t.id}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 8,
+                      height: 8,
+                      background: `rgb(${r}, ${g}, ${b})`,
+                      display: 'inline-block',
+                    }}
+                  />
+                  PCI-{t.pci}
+                </span>
+              )
+            })}
+          </div>
+        </div>
+      )}
     </section>
   )
 }

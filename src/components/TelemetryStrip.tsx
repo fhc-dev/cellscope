@@ -16,6 +16,7 @@ interface TelemetryStripProps {
   rlfThresholdDbm: number
   durationS: number
   currentTimeS: number
+  isPlaying: boolean
   highlightedTimeS: number | null
   onHighlightTime: (timeS: number | null) => void
 }
@@ -55,6 +56,7 @@ export function TelemetryStrip({
   rlfThresholdDbm,
   durationS,
   currentTimeS,
+  isPlaying,
   highlightedTimeS,
   onHighlightTime,
 }: TelemetryStripProps) {
@@ -412,7 +414,9 @@ export function TelemetryStrip({
         <div className="event-list" role="log" aria-live="polite">
           {events.length === 0 ? (
             <div className="event-empty">
-              Press Play to run drive-test telemetry capture
+              {isPlaying
+                ? 'Monitoring drive-test — awaiting handover or RLF events...'
+                : 'Press Play to start drive-test telemetry capture'}
             </div>
           ) : (
             events.map((evt) => {
