@@ -2146,7 +2146,41 @@ body,
 .field-map-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+}
+
+.field-canvas-badge {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 2px;
+  background: var(--bg-inset);
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  color: var(--sig-cyan);
+  white-space: nowrap;
+}
+
+.sim-loading-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  min-height: 240px;
+  background: var(--bg-chassis);
+  color: var(--text-muted);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+
+.sim-loading-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sig-cyan);
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.18);
 }
 
 .field-map-stage {
