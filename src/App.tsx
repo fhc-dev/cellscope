@@ -6,7 +6,7 @@ import {
   useState,
   type ChangeEvent,
 } from 'react'
-import { ControlRail } from './components/ControlRail'
+import { ControlRail, type TowerUpdatePatch } from './components/ControlRail'
 import { RfCanvas, type HeatmapMode } from './components/RfCanvas'
 import { TelemetryStrip } from './components/TelemetryStrip'
 import {
@@ -15,7 +15,12 @@ import {
   triggerCsvDownload,
 } from './lib/csvTelemetry'
 import {
+  simulateDriveTestKpis,
+  type DriveTestKpiReport,
+} from './lib/kpiEngine'
+import {
   createInitialHandoverState,
+  estimateThroughputMbps,
   measureAllCells,
   sampleRoutePoint,
   stepHandoverMachine,
@@ -27,6 +32,7 @@ import {
   type TelemetryEvent,
   type TelemetrySample,
 } from './lib/rfEngine'
+import { generateRrcTraceFromEvents } from './lib/rrcSignaling'
 import {
   SCENARIOS,
   cloneScenarioData,
@@ -63,6 +69,7 @@ function buildInitialSimulation(scenarioId: string) {
     null
   const bestNeighbor =
     measurements.find((m) => m.towerId !== serving?.towerId) ?? null
+  const sinrDb = serving?.sinrDb ?? -20
 
   const firstSample: TelemetrySample = {
     timeS: 0,
@@ -73,7 +80,10 @@ function buildInitialSimulation(scenarioId: string) {
     servingRsrpDbm: serving?.rsrpDbm ?? -140,
     neighborPci: bestNeighbor?.pci ?? null,
     neighborRsrpDbm: bestNeighbor?.rsrpDbm ?? null,
-    sinrDb: serving?.sinrDb ?? -20,
+    sinrDb,
+    throughputMbps: serving
+      ? estimateThroughputMbps(sinrDb, serving.band, hoState.linkState)
+      : 0,
     linkState: hoState.linkState,
     event: null,
   }
@@ -116,6 +126,9 @@ export function App() {
 
   const [csvReplay, setCsvReplay] = useState<CsvReplayState | null>(null)
   const [csvNotice, setCsvNotice] = useState<string | null>(null)
+  const [baselineKpi, setBaselineKpi] = useState<DriveTestKpiReport | null>(
+    null,
+  )
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -130,30 +143,32 @@ export function App() {
   const csvReplayRef = useRef(csvReplay)
 
   useEffect(() => {
-    simTimeRef.current = simTimeMs
-    hoStateRef.current = hoState
     towersRef.current = towers
     obstaclesRef.current = obstacles
     routeRef.current = route
     configRef.current = config
     speedRef.current = playbackSpeed
     csvReplayRef.current = csvReplay
-  }, [
-    simTimeMs,
-    hoState,
-    towers,
-    obstacles,
-    route,
-    config,
-    playbackSpeed,
-    csvReplay,
-  ])
+  }, [towers, obstacles, route, config, playbackSpeed, csvReplay])
 
   const activeScenario = useMemo(
     () => getScenarioById(scenarioId),
     [scenarioId],
   )
   const durationS = csvReplay ? csvReplay.durationS : activeScenario.durationS
+
+  // Deterministic full-route KPIs updated instantaneously when geometry/A3 params change
+  const currentKpi = useMemo(
+    () =>
+      simulateDriveTestKpis(
+        towers,
+        obstacles,
+        route,
+        activeScenario.durationS,
+        config,
+      ),
+    [towers, obstacles, route, activeScenario.durationS, config],
+  )
 
   // Live measurements for current UE position
   const liveMeasurements = useMemo(
@@ -202,6 +217,11 @@ export function App() {
     return csvReplay.events.filter((e) => e.timeMs <= simTimeMs + 1)
   }, [csvReplay, events, simTimeMs])
 
+  const rrcMessages = useMemo(
+    () => generateRrcTraceFromEvents(replayVisibleEvents, config),
+    [replayVisibleEvents, config],
+  )
+
   const replayTrail = useMemo(() => {
     if (!csvReplay) return undefined
     return csvReplay.samples.map((s) => ({ x: s.ueX, y: s.ueY }))
@@ -216,8 +236,18 @@ export function App() {
   // Reset current scenario keeping customized towers/obstacles or full scenario reset
   const loadScenario = useCallback((nextScenarioId: string, autoPlay = true) => {
     const next = buildInitialSimulation(nextScenarioId)
+    // Sync mutable simulation refs immediately so rAF loop never reads stale scenario state
+    simTimeRef.current = 0
+    hoStateRef.current = next.hoState
+    towersRef.current = next.towers
+    obstaclesRef.current = next.obstacles
+    routeRef.current = next.route
+    configRef.current = next.config
+    csvReplayRef.current = null
+
     setCsvReplay(null)
     setCsvNotice(null)
+    setBaselineKpi(null)
     setScenarioId(next.scenario.id)
     setTowers(next.towers)
     setObstacles(next.obstacles)
@@ -237,6 +267,7 @@ export function App() {
   const resetRunOnCurrentGeometry = useCallback(
     (autoPlay = false) => {
       if (csvReplayRef.current) {
+        simTimeRef.current = 0
         setSimTimeMs(0)
         setHighlightedTimeS(null)
         setIsPlaying(autoPlay)
@@ -259,6 +290,10 @@ export function App() {
         meas[0] ??
         null
       const nbr = meas.find((m) => m.towerId !== srv?.towerId) ?? null
+      const sinrDb = srv?.sinrDb ?? -20
+
+      simTimeRef.current = 0
+      hoStateRef.current = freshState
 
       setUePosition(startPos)
       setHoState(freshState)
@@ -275,7 +310,10 @@ export function App() {
           servingRsrpDbm: srv?.rsrpDbm ?? -140,
           neighborPci: nbr?.pci ?? null,
           neighborRsrpDbm: nbr?.rsrpDbm ?? null,
-          sinrDb: srv?.sinrDb ?? -20,
+          sinrDb,
+          throughputMbps: srv
+            ? estimateThroughputMbps(sinrDb, srv.band, freshState.linkState)
+            : 0,
           linkState: freshState.linkState,
           event: null,
         },
@@ -349,6 +387,7 @@ export function App() {
             addedEvents.push(step.event)
           }
 
+          const sinrDb = step.serving?.sinrDb ?? -20
           addedSamples.push({
             timeS: currTime / 1000,
             ueX: currPos.x,
@@ -358,7 +397,10 @@ export function App() {
             servingRsrpDbm: step.serving?.rsrpDbm ?? -140,
             neighborPci: step.bestNeighbor?.pci ?? null,
             neighborRsrpDbm: step.bestNeighbor?.rsrpDbm ?? null,
-            sinrDb: step.serving?.sinrDb ?? -20,
+            sinrDb,
+            throughputMbps: step.serving
+              ? estimateThroughputMbps(sinrDb, step.serving.band, currHo.linkState)
+              : 0,
             linkState: currHo.linkState,
             event: step.event?.type ?? null,
           })
@@ -441,10 +483,7 @@ export function App() {
   }, [])
 
   const handleUpdateTower = useCallback(
-    (
-      towerId: string,
-      patch: Partial<Pick<CellTower, 'band' | 'txPowerDbm'>>,
-    ) => {
+    (towerId: string, patch: TowerUpdatePatch) => {
       setTowers((prev) =>
         prev.map((t) => (t.id === towerId ? { ...t, ...patch } : t)),
       )
@@ -482,12 +521,15 @@ export function App() {
         parsed.samples[parsed.samples.length - 1].timeS,
         1,
       )
-      setCsvReplay({
+      const nextReplay: CsvReplayState = {
         filename: file.name,
         samples: parsed.samples,
         events: parsed.events,
         durationS: maxT,
-      })
+      }
+      csvReplayRef.current = nextReplay
+      simTimeRef.current = maxT * 1000
+      setCsvReplay(nextReplay)
       setSimTimeMs(maxT * 1000)
       setHighlightedTimeS(null)
       setIsPlaying(false)
@@ -538,7 +580,7 @@ export function App() {
               </svg>
             </span>
             <h1 className="brand-title">CellScope</h1>
-            <span className="brand-rev">RF-v1</span>
+            <span className="brand-rev">RF-v3</span>
           </div>
 
           <div className="topbar-divider" />
@@ -694,16 +736,22 @@ export function App() {
         />
       </main>
 
-      {/* Bottom Oscilloscope & 3GPP Event Log Strip */}
+      {/* Bottom Oscilloscope / KPI & A/B Compare / L3 RRC Trace & Event Log Strip */}
       <TelemetryStrip
         samples={replayVisibleSamples}
         events={replayVisibleEvents}
+        rrcMessages={rrcMessages}
+        scenarioId={scenarioId}
         rlfThresholdDbm={config.rlfThresholdDbm}
         durationS={durationS}
         currentTimeS={simTimeMs / 1000}
         isPlaying={isPlaying}
         highlightedTimeS={highlightedTimeS}
         onHighlightTime={setHighlightedTimeS}
+        currentKpi={currentKpi}
+        baselineKpi={baselineKpi}
+        onPinBaseline={() => setBaselineKpi(currentKpi)}
+        onClearBaseline={() => setBaselineKpi(null)}
       />
     </div>
   )

@@ -1,4 +1,11 @@
 export type BandId = 'LTE_700' | 'NR_SUB6_3500' | 'NR_MMWAVE_28000'
+export type AntennaPattern = 'omni' | 'sector'
+
+export const DEFAULT_FRONT_TO_BACK_DB = 22
+
+export function getDefaultBeamwidthDeg(band: BandId): number {
+  return band === 'NR_MMWAVE_28000' ? 65 : 120
+}
 
 export interface BandPreset {
   id: BandId
@@ -19,6 +26,12 @@ export interface BandPreset {
   wallLossMultiplier: number
   /** Effective per-channel thermal noise floor (dBm) for SINR computation. */
   thermalNoiseFloorDbm: number
+  /** Carrier channel bandwidth (MHz) for DL throughput estimation. */
+  bandwidthMhz: number
+  /** Maximum spectral efficiency cap (bps/Hz, e.g., 256QAM MIMO ceiling). */
+  maxSpectralEffBpsHz: number
+  /** Protocol/control-channel overhead attenuation factor (0..1). */
+  overheadFactor: number
 }
 
 export const BAND_PRESETS: Record<BandId, BandPreset> = {
@@ -33,6 +46,9 @@ export const BAND_PRESETS: Record<BandId, BandPreset> = {
     pathLossExponent: 2.85,
     wallLossMultiplier: 0.45,
     thermalNoiseFloorDbm: -106,
+    bandwidthMhz: 10,
+    maxSpectralEffBpsHz: 5.5,
+    overheadFactor: 0.75,
   },
   NR_SUB6_3500: {
     id: 'NR_SUB6_3500',
@@ -45,6 +61,9 @@ export const BAND_PRESETS: Record<BandId, BandPreset> = {
     pathLossExponent: 3.15,
     wallLossMultiplier: 1.0,
     thermalNoiseFloorDbm: -104,
+    bandwidthMhz: 100,
+    maxSpectralEffBpsHz: 6.5,
+    overheadFactor: 0.75,
   },
   NR_MMWAVE_28000: {
     id: 'NR_MMWAVE_28000',
@@ -57,6 +76,9 @@ export const BAND_PRESETS: Record<BandId, BandPreset> = {
     pathLossExponent: 2.9,
     wallLossMultiplier: 2.5,
     thermalNoiseFloorDbm: -100,
+    bandwidthMhz: 400,
+    maxSpectralEffBpsHz: 6.0,
+    overheadFactor: 0.75,
   },
 }
 
@@ -105,6 +127,14 @@ export interface CellTower {
   y: number
   band: BandId
   txPowerDbm: number
+  /** Antenna horizontal radiation pattern (defaults to 'omni'). */
+  antennaPattern?: AntennaPattern
+  /** Boresight azimuth in degrees [0..359], where 0° = East (+x), 90° = South (+y). */
+  azimuthDeg?: number
+  /** 3 dB horizontal half-power beamwidth in degrees (default 120° LTE/Sub-6, 65° mmWave). */
+  beamwidthDeg?: number
+  /** Front-to-back attenuation floor in dB (default 22 dB). */
+  frontToBackDb?: number
 }
 
 export interface Obstacle {
@@ -125,6 +155,7 @@ export interface CellMeasurement {
   distanceM: number
   pathLossDb: number
   wallLossDb: number
+  antennaLossDb: number
   intersectedObstacles: number
   rsrpDbm: number
   sinrDb: number
@@ -189,6 +220,7 @@ export interface TelemetrySample {
   neighborPci: number | null
   neighborRsrpDbm: number | null
   sinrDb: number
+  throughputMbps: number
   linkState: LinkState
   event: TelemetryEventType | null
 }
@@ -326,7 +358,64 @@ export function computeObstacleLoss(
 }
 
 /**
- * Computes log-distance path loss + wall attenuation and resulting RSRP (dBm) for a single tower.
+ * Computes 3GPP TR 38.901 horizontal directional antenna attenuation loss (dB)
+ * from a tower toward a 2D point. Returns 0 dB for omnidirectional antennas.
+ */
+export function computeAntennaGainLossDb(
+  tower: CellTower,
+  point: Point2D,
+): number {
+  if ((tower.antennaPattern ?? 'omni') === 'omni') {
+    return 0
+  }
+
+  const dx = point.x - tower.x
+  const dy = point.y - tower.y
+  if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) {
+    return 0
+  }
+
+  const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI
+  const azimuthDeg = tower.azimuthDeg ?? 0
+  const theta = (((angleDeg - azimuthDeg) % 360) + 540) % 360 - 180
+  const beamwidthDeg = Math.max(
+    tower.beamwidthDeg ?? getDefaultBeamwidthDeg(tower.band),
+    1,
+  )
+  const frontToBackDb = Math.max(
+    tower.frontToBackDb ?? DEFAULT_FRONT_TO_BACK_DB,
+    0,
+  )
+
+  return Math.min(12 * (theta / beamwidthDeg) ** 2, frontToBackDb)
+}
+
+/**
+ * Estimates downlink throughput (Mbps) from DL SINR and carrier band using
+ * attenuated Shannon capacity capped at the band's max spectral efficiency.
+ */
+export function estimateThroughputMbps(
+  sinrDb: number,
+  bandId: BandId,
+  linkState: LinkState,
+): number {
+  if (linkState === 'RLF_DROP' || !Number.isFinite(sinrDb) || sinrDb < -6) {
+    return 0
+  }
+
+  const preset = BAND_PRESETS[bandId]
+  const linearSinr = Math.max(0, 10 ** (sinrDb / 10))
+  const eff = Math.min(
+    preset.maxSpectralEffBpsHz,
+    preset.overheadFactor * Math.log2(1 + linearSinr),
+  )
+
+  return Math.round(preset.bandwidthMhz * eff * 10) / 10
+}
+
+/**
+ * Computes log-distance path loss + wall attenuation + directional antenna loss
+ * and resulting RSRP (dBm) for a single tower.
  */
 export function computeTowerRsrp(
   tower: CellTower,
@@ -336,6 +425,7 @@ export function computeTowerRsrp(
   distanceM: number
   pathLossDb: number
   wallLossDb: number
+  antennaLossDb: number
   intersectedObstacles: number
   rsrpDbm: number
 } {
@@ -352,14 +442,17 @@ export function computeTowerRsrp(
     point,
     obstacles,
   )
+  const antennaLossDb = computeAntennaGainLossDb(tower, point)
 
   const pathLossDb = distanceLossDb + wallLossDb
-  const rsrpDbm = tower.txPowerDbm - preset.rsPowerOffsetDb - pathLossDb
+  const rsrpDbm =
+    tower.txPowerDbm - preset.rsPowerOffsetDb - pathLossDb - antennaLossDb
 
   return {
     distanceM,
     pathLossDb,
     wallLossDb,
+    antennaLossDb,
     intersectedObstacles: intersectedCount,
     rsrpDbm,
   }
@@ -412,6 +505,7 @@ export function measureAllCells(
       distanceM: item.distanceM,
       pathLossDb: item.pathLossDb,
       wallLossDb: item.wallLossDb,
+      antennaLossDb: item.antennaLossDb,
       intersectedObstacles: item.intersectedObstacles,
       rsrpDbm: item.rsrpDbm,
       sinrDb,

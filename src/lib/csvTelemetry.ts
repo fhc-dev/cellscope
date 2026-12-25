@@ -1,12 +1,13 @@
-import type {
-  LinkState,
-  TelemetryEvent,
-  TelemetryEventType,
-  TelemetrySample,
+import {
+  estimateThroughputMbps,
+  type LinkState,
+  type TelemetryEvent,
+  type TelemetryEventType,
+  type TelemetrySample,
 } from './rfEngine'
 
 export const CSV_HEADER =
-  'time_s,ue_x,ue_y,serving_pci,serving_rsrp_dbm,neighbor_pci,neighbor_rsrp_dbm,sinr_db,event'
+  'time_s,ue_x,ue_y,serving_pci,serving_rsrp_dbm,neighbor_pci,neighbor_rsrp_dbm,sinr_db,throughput_mbps,event'
 
 const VALID_EVENTS = new Set<TelemetryEventType>([
   'HANDOVER',
@@ -42,6 +43,7 @@ export function exportTelemetryCsv(samples: readonly TelemetrySample[]): string 
         formatOptionalInt(s.neighborPci),
         formatOptionalNumber(s.neighborRsrpDbm, 2),
         s.sinrDb.toFixed(2),
+        s.throughputMbps.toFixed(1),
         s.event ?? '',
       ].join(','),
     )
@@ -57,6 +59,7 @@ export interface ParsedCsvTelemetry {
 
 /**
  * Parses a CellScope telemetry CSV file for replay on the oscilloscope strip and 2D canvas.
+ * Backward compatible with v1 CSV files that omit the optional throughput_mbps column.
  */
 export function parseTelemetryCsv(csvText: string): ParsedCsvTelemetry {
   const errors: string[] = []
@@ -74,7 +77,9 @@ export function parseTelemetryCsv(csvText: string): ParsedCsvTelemetry {
     return {
       samples: [],
       events: [],
-      errors: ['CSV file must contain a header row and at least one telemetry sample.'],
+      errors: [
+        'CSV file must contain a header row and at least one telemetry sample.',
+      ],
     }
   }
 
@@ -100,6 +105,9 @@ export function parseTelemetryCsv(csvText: string): ParsedCsvTelemetry {
       colIndex[col] = idx
     }
   }
+
+  // Optional v2 column
+  const throughputColIdx = headerCols.indexOf('throughput_mbps')
 
   if (errors.length > 0) {
     return { samples: [], events: [], errors }
@@ -151,20 +159,34 @@ export function parseTelemetryCsv(csvText: string): ParsedCsvTelemetry {
       currentLinkState = 'CONNECTED'
     }
 
+    const throughputRaw =
+      throughputColIdx >= 0 ? cols[throughputColIdx] : undefined
+    const parsedThroughput =
+      throughputRaw !== undefined && throughputRaw !== ''
+        ? Number(throughputRaw)
+        : NaN
+    const throughputMbps = Number.isFinite(parsedThroughput)
+      ? parsedThroughput
+      : estimateThroughputMbps(sinrDb, 'NR_SUB6_3500', currentLinkState)
+
     samples.push({
       timeS,
       ueX,
       ueY,
-      servingPci: servingPci !== null && Number.isFinite(servingPci) ? servingPci : null,
+      servingPci:
+        servingPci !== null && Number.isFinite(servingPci) ? servingPci : null,
       servingBand: null,
       servingRsrpDbm,
       neighborPci:
-        neighborPci !== null && Number.isFinite(neighborPci) ? neighborPci : null,
+        neighborPci !== null && Number.isFinite(neighborPci)
+          ? neighborPci
+          : null,
       neighborRsrpDbm:
         neighborRsrpDbm !== null && Number.isFinite(neighborRsrpDbm)
           ? neighborRsrpDbm
           : null,
       sinrDb,
+      throughputMbps,
       linkState: currentLinkState,
       event: eventType,
     })
