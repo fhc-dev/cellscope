@@ -15,9 +15,15 @@ import {
   type FieldDriveLog,
   type FieldSample,
 } from '../lib/fieldLogParser'
+import { getFaultGuidance } from '../lib/faultGuidance'
+import {
+  buildDiagnosticJsonReport,
+  buildDiagnosticMarkdownReport,
+  buildReportFilename,
+  buildReportSummaryFromLog,
+} from '../lib/reportExport'
 import {
   analyzeFieldDriveLog,
-  exportDiagnosticReportJson,
   type FieldAnalysisResult,
   type RfFaultEvent,
   type RfFaultType,
@@ -907,17 +913,24 @@ export function FieldAnalyzer({
     )
   }
 
-  const handleExportReport = () => {
-    const json = exportDiagnosticReportJson(activeLog, analysis)
-    const slug = activeLog.name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '')
-    triggerTextDownload(
-      json,
-      `cellscope-diagnostics-${slug || 'field'}.json`,
-      'application/json;charset=utf-8;',
-    )
+  const handleExportReport = (format: 'md' | 'json') => {
+    const logMeta = {
+      fileName: activeLog.name,
+      sampleCount: activeLog.samples.length,
+      sourceFormat: activeLog.sourceFormat,
+      parseMode: uploadedResult ? uploadedResult.mode : ('preset' as const),
+      parseDurationMs: uploadedResult ? uploadedResult.durationMs : null,
+    }
+    const summary = buildReportSummaryFromLog(activeLog, kpis)
+    const content =
+      format === 'md'
+        ? buildDiagnosticMarkdownReport(logMeta, summary, faults)
+        : buildDiagnosticJsonReport(logMeta, summary, faults)
+    const mimeType =
+      format === 'md'
+        ? 'text/markdown;charset=utf-8;'
+        : 'application/json;charset=utf-8;'
+    triggerTextDownload(content, buildReportFilename(format), mimeType)
   }
 
   const handleTogglePlay = () => {
@@ -1193,6 +1206,7 @@ export function FieldAnalyzer({
               ) : (
                 filteredFaults.map((fault) => {
                   const isSelected = fault.id === selectedFaultId
+                  const guidance = getFaultGuidance(fault)
                   return (
                     <div
                       key={fault.id}
@@ -1221,21 +1235,30 @@ export function FieldAnalyzer({
                             {fault.lat.toFixed(4)}, {fault.lon.toFixed(4)}
                           </span>
                         </div>
+                        <p className="fault-card__impact">
+                          {guidance.userImpact}
+                        </p>
                       </button>
 
                       {isSelected && (
                         <div className="fault-card__detail">
                           <div className="fault-detail-row">
-                            <span className="fault-detail-k">ROOT CAUSE</span>
-                            <p className="fault-detail-v">{fault.rootCause}</p>
+                            <span className="fault-detail-k">USER IMPACT</span>
+                            <p className="fault-detail-v">
+                              {guidance.userImpact}
+                            </p>
                           </div>
                           <div className="fault-detail-row">
                             <span className="fault-detail-k val-cyan">
-                              RECOMMENDATION
+                              RECOMMENDED ACTION
                             </span>
                             <p className="fault-detail-v">
-                              {fault.recommendation}
+                              {guidance.recommendedAction}
                             </p>
+                          </div>
+                          <div className="fault-detail-row">
+                            <span className="fault-detail-k">RF EVIDENCE</span>
+                            <p className="fault-detail-v">{fault.rootCause}</p>
                           </div>
                         </div>
                       )}
@@ -1341,14 +1364,31 @@ export function FieldAnalyzer({
               >
                 Fit Route
               </button>
-              <button
-                type="button"
-                id="btn-export-diag-json"
-                className="hw-btn hw-btn--sm hw-btn--active"
-                onClick={handleExportReport}
+              <div
+                className="export-report-group"
+                role="group"
+                aria-label="Export Diagnostic Report"
               >
-                Export Report JSON
-              </button>
+                <span className="export-report-label">Export Report</span>
+                <button
+                  type="button"
+                  id="btn-export-report-md"
+                  className="hw-btn hw-btn--sm hw-btn--active"
+                  onClick={() => handleExportReport('md')}
+                  title="Download Markdown diagnostic report (.md)"
+                >
+                  .md
+                </button>
+                <button
+                  type="button"
+                  id="btn-export-report-json"
+                  className="hw-btn hw-btn--sm"
+                  onClick={() => handleExportReport('json')}
+                  title="Download JSON diagnostic report (.json)"
+                >
+                  .json
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1436,7 +1476,7 @@ export function FieldAnalyzer({
                   {activeFault.label}
                 </span>
                 <span className="field-fault-banner__text">
-                  {activeFault.rootCause}
+                  {getFaultGuidance(activeFault).userImpact}
                 </span>
                 <button
                   type="button"
