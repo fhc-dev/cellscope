@@ -1,27 +1,35 @@
 # CellScope
 
-Interactive 2D RF coverage, 5G/LTE signal attenuation, directional sector antenna modeling, and 3GPP Event A3 handover simulator & drive-test telemetry viewer. Runs 100% client-side with zero backend dependencies.
+**Interactive 2D RF Coverage, 5G/LTE Signal Attenuation & 3GPP Event A3 Handover Simulator**
 
-## Features
+Live Demo: **[fhc-dev.github.io/cellscope](https://fhc-dev.github.io/cellscope/)**
 
-- **Multi-Band RF Propagation & Directional Sector Engine** ([`src/lib/rfEngine.ts`](src/lib/rfEngine.ts)):
-  - Log-distance path loss + exact 2D ray-obstacle intersection attenuation for **LTE 700 MHz** (10 MHz), **5G Sub-6 3.5 GHz** (100 MHz), and **5G mmWave 28 GHz** (400 MHz).
-  - 3GPP TR 38.901 horizontal directional sector antenna pattern (`omni` vs `sector`, configurable azimuth, 3 dB beamwidth, and 22 dB front-to-back ratio).
-  - Co-channel interference + thermal noise SINR and attenuated Shannon capacity DL Throughput (`Mbps`) estimation.
-- **3GPP Event A3 Handover & RLF State Machine**: Deterministic Time-to-Trigger (`TTT`), A3 Offset + Hysteresis evaluation, Ping-Pong detection (return within 3 s), T310 Radio Link Failure (`RLF_CALL_DROP`), and RRC `RECOVERY`.
-- **Deterministic Full-Route KPI & A/B Comparison Engine** ([`src/lib/kpiEngine.ts`](src/lib/kpiEngine.ts)): Live calculation of Connected %, Mean RSRP, Mean SINR, Mean DL Throughput, Handovers, Ping-Pong %, and RLF drops with one-click **Pin Baseline** vs **Current** color-coded deltas.
-- **3GPP TS 38.331 L3 RRC Signaling Trace & ASN.1 Decoder** ([`src/lib/rrcSignaling.ts`](src/lib/rrcSignaling.ts)): QXDM/XCAP-style Layer-3 message table (`MeasurementReport`, `RRCReconfiguration`, `RRCReconfigurationComplete`, `RadioLinkFailure_Indication`, `RRCReestablishment*`), 3-column `UE ↔ Source gNB ↔ Target gNB` sequence ladder, decoded ASN.1 IE tree, and JSON export.
-- **Three Built-in Drive-Test Scenarios** ([`src/lib/scenarios.ts`](src/lib/scenarios.ts)):
-  1. **Urban mmWave Shadowing** — Directional 28 GHz gNB (65° beam) + Sub-6 sector fallback across concrete buildings.
-  2. **Highway Ping-Pong Handover** — Overlapping Sub-6 highway sectors demonstrating A3 instability and live Hysteresis/TTT mitigation.
-  3. **Marginal Coverage RLF** — Sub-6 cell-edge drop below `-110 dBm` with T310 RLF and LTE 700 MHz macro recovery.
-- **Interactive 2D Field Canvas & Oscilloscope** ([`src/components/RfCanvas.tsx`](src/components/RfCanvas.tsx), [`src/components/TelemetryStrip.tsx`](src/components/TelemetryStrip.tsx)): High-resolution offscreen-rendered `RSRP`, `SINR`, and `Serving Cell` heatmaps, sector boresight arrows & 3 dB beam arcs, draggable towers/obstacles/UE, real-time RSRP oscilloscope, and CSV export/import replay.
+![CellScope v3 Instrument View](docs/cellscope-v3-desktop.png)
 
-## Development
+## What It Does
+CellScope is a 100% client-side RF field-instrument web app built with Vite, React, and TypeScript. It models real-world wireless propagation, directional sector antennas, 3GPP handover state transitions, and Layer-3 RRC signaling in real time inside the browser.
+
+- **2D Ray-Traced RF Heatmap & Obstacles**: Models Free-Space / Log-Distance path loss across **LTE 700 MHz**, **5G Sub-6 3.5 GHz**, and **5G mmWave 28 GHz**, accumulating ray-segment penetration loss through glass, concrete, and heavy urban buildings.
+- **3GPP TR 38.901 Directional Sector Antennas**: Switch cell towers between omnidirectional and directional sector patterns with configurable azimuth, beamwidth, and front-to-back attenuation.
+- **3GPP Event A3 Handover & RLF Engine**: Live sliders for `A3 Offset`, `Hysteresis`, `Time-to-Trigger (TTT)`, and `RLF Threshold` driving deterministic `HANDOVER`, `PING_PONG`, `RLF_CALL_DROP`, and `RECOVERY` transitions, plus SINR-based DL Throughput (`Mbps`) estimation.
+- **Deterministic Drive-Test KPI & A/B Baseline Comparison**: Pin any configuration as a baseline and immediately compare full-route `Connected %`, `Mean RSRP`, `Mean Throughput`, `Handovers`, `Ping-Pong %`, and `RLF` counts with color-coded deltas.
+- **QXDM/XCAP-Inspired L3 RRC Trace & ASN.1 Decoder**: Generates synchronized 3GPP TS 38.331 signaling sequences (`MeasurementReport` → `RRCReconfiguration` → `RRCReconfigurationComplete`, and `T310` RLF → `RRCReestablishment*`) with a sequence ladder, decoded IE tree, and JSON/CSV export.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  UI[RfCanvas / ControlRail / TelemetryStrip] --> RF[rfEngine.ts<br/>Path Loss · Ray Obstacles · Sector Gain · Event A3/RLF]
+  RF --> KPI[kpiEngine.ts<br/>Deterministic Full-Route KPI & A/B Compare]
+  RF --> RRC[rrcSignaling.ts<br/>3GPP TS 38.331 L3 Trace & ASN.1 Decoder]
+  RF --> CSV[csvTelemetry.ts<br/>Drive-Test CSV Export & Replay]
+```
+
+## Development & Verification
 
 ```bash
 npm install
-npm run dev
-npm test
-npm run build
+npm test        # 22 unit tests across RF physics, handover, KPI, CSV, and RRC signaling
+npm run dev     # local dev server
+npm run build   # production static bundle (base: './')
 ```
