@@ -16,6 +16,7 @@ import {
   type FieldSample,
 } from '../lib/fieldLogParser'
 import { getFaultGuidance } from '../lib/faultGuidance'
+import { simulateFaultFix } from '../lib/fixSimulator'
 import {
   buildDiagnosticJsonReport,
   buildDiagnosticMarkdownReport,
@@ -211,6 +212,9 @@ export function FieldAnalyzer({
   const [selectedFaultId, setSelectedFaultId] = useState<string | null>(
     initialHydration.faultId,
   )
+  const [simulatedFaultIds, setSimulatedFaultIds] = useState<
+    Record<string, boolean>
+  >({})
 
   const [isPlaying, setIsPlaying] = useState(false)
   const [playSpeed, setPlaySpeed] = useState<number>(2)
@@ -864,6 +868,7 @@ export function FieldAnalyzer({
       })
       setSelectedIdx(0)
       setSelectedFaultId(null)
+      setSimulatedFaultIds({})
       setFaultFilter('all')
       setIsPlaying(false)
     } catch {
@@ -901,6 +906,13 @@ export function FieldAnalyzer({
         animate: true,
       })
     }
+  }
+
+  const handleToggleSimulateFix = (faultId: string) => {
+    setSimulatedFaultIds((prev) => ({
+      ...prev,
+      [faultId]: !prev[faultId],
+    }))
   }
 
   const handleDownloadSampleTsv = () => {
@@ -951,6 +963,7 @@ export function FieldAnalyzer({
     setUploadError(null)
     setSelectedIdx(0)
     setSelectedFaultId(null)
+    setSimulatedFaultIds({})
     setFaultFilter('all')
     setIsPlaying(false)
   }
@@ -1206,7 +1219,11 @@ export function FieldAnalyzer({
               ) : (
                 filteredFaults.map((fault) => {
                   const isSelected = fault.id === selectedFaultId
+                  const isSimulating = Boolean(simulatedFaultIds[fault.id])
                   const guidance = getFaultGuidance(fault)
+                  const simFix = isSimulating
+                    ? simulateFaultFix(fault, samples)
+                    : null
                   return (
                     <div
                       key={fault.id}
@@ -1239,6 +1256,65 @@ export function FieldAnalyzer({
                           {guidance.userImpact}
                         </p>
                       </button>
+
+                      <div className="fault-card__actions">
+                        <button
+                          type="button"
+                          className={`fault-sim-toggle ${isSimulating ? 'fault-sim-toggle--active' : ''}`}
+                          aria-pressed={isSimulating}
+                          onClick={() => handleToggleSimulateFix(fault.id)}
+                        >
+                          {isSimulating ? 'Hide Fix Preview' : 'Simulate Fix'}
+                        </button>
+                        <span className="fault-sim-hint mono">
+                          {isSimulating
+                            ? 'Before → After'
+                            : 'Preview RF parameter fix'}
+                        </span>
+                      </div>
+
+                      {simFix && (
+                        <div
+                          className="fault-sim-strip"
+                          role="region"
+                          aria-label={`Simulated fix preview for ${fault.label}`}
+                        >
+                          <div className="fault-sim-head">
+                            <span className="fault-sim-pill mono">
+                              SIMULATED
+                            </span>
+                            <span className="fault-sim-param mono">
+                              {simFix.parameterChange}
+                            </span>
+                          </div>
+
+                          <div className="fault-sim-rows mono">
+                            {simFix.deltaSummary.map((row) => (
+                              <div key={row.label} className="fault-sim-row">
+                                <span className="fault-sim-row__label">
+                                  {row.label}
+                                </span>
+                                <span className="fault-sim-row__vals">
+                                  <span className="fault-sim-row__before">
+                                    {row.before}
+                                  </span>
+                                  <span className="fault-sim-row__arrow">→</span>
+                                  <span className="fault-sim-row__after">
+                                    {row.after}
+                                  </span>
+                                </span>
+                                <span className="fault-sim-row__delta">
+                                  {row.delta}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+
+                          <span className="fault-sim-note mono">
+                            {simFix.projectionLabel} · raw measured log unchanged
+                          </span>
+                        </div>
+                      )}
 
                       {isSelected && (
                         <div className="fault-card__detail">
