@@ -14,6 +14,7 @@
   --sig-cyan: #22d3ee;
   --sig-amber: #f59e0b;
   --sig-red: #ef4444;
+  --sig-red-text: #f87171;
   --sig-green: #10b981;
 
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
@@ -49,6 +50,18 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+/* Accessible high-contrast keyboard focus rings across all interactive controls */
+a:focus-visible,
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+[role='button']:focus-visible,
+[role='tab']:focus-visible,
+[tabindex]:not([tabindex='-1']):focus-visible {
+  outline: 2px solid var(--sig-cyan);
+  outline-offset: 2px;
+}
+
 /* Scrollbar styling */
 ::-webkit-scrollbar {
   width: 6px;
@@ -65,7 +78,7 @@ body,
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--text-dim);
+  background: var(--text-muted);
 }
 
 /* ============================================================
@@ -168,7 +181,6 @@ body,
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  outline: none;
   appearance: none;
   background-image: linear-gradient(45deg, transparent 50%, var(--text-muted) 50%),
     linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
@@ -183,7 +195,9 @@ body,
 }
 
 .instrument-select:focus-visible {
-  border-color: var(--text-secondary);
+  border-color: var(--sig-cyan);
+  outline: 2px solid var(--sig-cyan);
+  outline-offset: 2px;
 }
 
 .replay-pill {
@@ -259,8 +273,8 @@ body,
 }
 
 .hw-btn:focus-visible {
-  outline: 1px solid var(--text-secondary);
-  outline-offset: 1px;
+  outline: 2px solid var(--sig-cyan);
+  outline-offset: 2px;
 }
 
 .hw-btn--active {
@@ -335,7 +349,6 @@ body,
   border: 1px solid var(--border-hairline);
   border-radius: 2px;
   background: var(--bg-inset);
-  overflow: hidden;
 }
 
 .seg-btn {
@@ -350,6 +363,11 @@ body,
   font-weight: 500;
   cursor: pointer;
   transition: background-color 100ms ease, color 100ms ease;
+}
+
+.seg-btn:focus-visible {
+  position: relative;
+  z-index: 2;
 }
 
 .seg-btn:last-child {
@@ -709,7 +727,6 @@ body,
   background: var(--bg-inset);
   border: 1px solid var(--border-hairline);
   border-radius: 1px;
-  outline: none;
   cursor: pointer;
 }
 
@@ -1079,7 +1096,7 @@ body,
 
 .kpi-ab-arrow {
   font-size: 11px;
-  color: var(--text-dim);
+  color: var(--text-muted);
 }
 
 .kpi-ab-curr {
@@ -1102,7 +1119,7 @@ body,
 }
 
 .kpi-delta--bad {
-  color: var(--sig-red);
+  color: var(--sig-red-text);
   background: rgba(239, 68, 68, 0.12);
   border-color: rgba(239, 68, 68, 0.4);
 }
@@ -1239,7 +1256,7 @@ body,
 }
 
 .rrc-dir--l1 {
-  color: var(--sig-red);
+  color: var(--sig-red-text);
   background: rgba(239, 68, 68, 0.12);
   border-color: rgba(239, 68, 68, 0.35);
 }
@@ -1385,7 +1402,7 @@ body,
 }
 
 .asn1-brace {
-  color: var(--text-dim);
+  color: var(--text-muted);
 }
 
 .asn1-str {
@@ -1472,7 +1489,7 @@ body,
   text-align: center;
   font-family: var(--font-mono);
   font-size: 11px;
-  color: var(--text-dim);
+  color: var(--text-muted);
 }
 
 .event-row {
@@ -1533,7 +1550,7 @@ body,
 }
 
 .event-tag--RLF_CALL_DROP {
-  color: var(--sig-red);
+  color: var(--sig-red-text);
   background: rgba(239, 68, 68, 0.14);
   border-color: rgba(239, 68, 68, 0.45);
 }
@@ -1791,7 +1808,6 @@ body,
   border: 1px solid var(--border-strong);
   border-radius: 2px;
   background: var(--bg-inset);
-  overflow: hidden;
   flex-shrink: 0;
 }
 
@@ -1809,6 +1825,11 @@ body,
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 120ms ease, color 120ms ease;
+}
+
+.mode-switch__btn:focus-visible {
+  position: relative;
+  z-index: 2;
 }
 
 .mode-switch__btn:last-child {
@@ -1980,7 +2001,7 @@ body,
 }
 
 .field-warning--err {
-  color: var(--sig-red);
+  color: var(--sig-red-text);
   background: rgba(239, 68, 68, 0.1);
   border-color: rgba(239, 68, 68, 0.4);
 }
@@ -2033,7 +2054,6 @@ body,
   background: var(--bg-inset);
   border: 1px solid var(--border-hairline);
   border-radius: 2px;
-  overflow: hidden;
 }
 
 .fault-card--selected {
@@ -2057,6 +2077,11 @@ body,
   background: rgba(255, 255, 255, 0.025);
 }
 
+.fault-card__btn:focus-visible {
+  position: relative;
+  z-index: 2;
+}
+
 .fault-card__top {
   display: flex;
   align-items: center;
@@ -2075,7 +2100,7 @@ body,
 }
 
 .fault-sev-tag--critical {
-  color: var(--sig-red);
+  color: var(--sig-red-text);
   background: rgba(239, 68, 68, 0.14);
   border-color: rgba(239, 68, 68, 0.45);
 }
@@ -2151,7 +2176,7 @@ body,
 
 .fault-sim-hint {
   font-size: 9.5px;
-  color: var(--text-dim);
+  color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2230,7 +2255,7 @@ body,
 }
 
 .fault-sim-row__arrow {
-  color: var(--text-dim);
+  color: var(--text-muted);
   margin: 0 3px;
 }
 
@@ -2252,7 +2277,7 @@ body,
 
 .fault-sim-note {
   font-size: 9.5px;
-  color: var(--text-dim);
+  color: var(--text-muted);
 }
 
 .export-report-group {
@@ -2449,7 +2474,8 @@ body,
 }
 
 .rf-fault-pin--warning {
-  background: #d97706;
+  background: #f59e0b;
+  color: #0b0d10;
 }
 
 .rf-fault-pin--selected {
@@ -2697,4 +2723,21 @@ body,
     min-width: 120px;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .field-worker-dot {
+    animation: none !important;
+    opacity: 1;
+  }
+}
+
 
