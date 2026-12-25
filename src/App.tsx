@@ -1,5 +1,22 @@
-import { Suspense, lazy, useState } from 'react'
-import { FieldAnalyzer } from './components/FieldAnalyzer'
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import {
+  FieldAnalyzer,
+  type FieldViewUrlState,
+} from './components/FieldAnalyzer'
+import {
+  buildShareUrl,
+  readWindowUrlState,
+  replaceWindowUrlState,
+  type CellScopeUrlState,
+} from './lib/urlState'
 
 const SimulatorWorkspace = lazy(
   () => import('./components/SimulatorWorkspace'),
@@ -7,8 +24,107 @@ const SimulatorWorkspace = lazy(
 
 export type AppMode = 'field' | 'simulator'
 
+const URL_SYNC_DEBOUNCE_MS = 150
+const COPIED_RESET_MS = 1800
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // Fall through to legacy textarea copy fallback
+    }
+  }
+  if (typeof document === 'undefined') return false
+  try {
+    const el = document.createElement('textarea')
+    el.value = text
+    el.setAttribute('readonly', '')
+    el.style.position = 'fixed'
+    el.style.opacity = '0'
+    document.body.appendChild(el)
+    el.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(el)
+    return ok
+  } catch {
+    return false
+  }
+}
+
 export function App() {
-  const [appMode, setAppMode] = useState<AppMode>('field')
+  const initialUrlState = useMemo(() => readWindowUrlState(), [])
+
+  const [appMode, setAppMode] = useState<AppMode>(
+    initialUrlState.tab ?? 'field',
+  )
+  const [fieldView, setFieldView] = useState<FieldViewUrlState>(() => ({
+    metric: initialUrlState.metric ?? 'rsrp',
+    fault: initialUrlState.fault ?? null,
+    sample: initialUrlState.sample ?? 0,
+  }))
+  const [shareCopied, setShareCopied] = useState(false)
+  const copiedTimerRef = useRef<number | null>(null)
+
+  const handleFieldViewChange = useCallback((next: FieldViewUrlState) => {
+    setFieldView((prev) =>
+      prev.metric === next.metric &&
+      prev.fault === next.fault &&
+      prev.sample === next.sample
+        ? prev
+        : next,
+    )
+  }, [])
+
+  const currentUrlState: CellScopeUrlState = useMemo(() => {
+    if (appMode === 'simulator') {
+      return { tab: 'simulator' }
+    }
+    return {
+      tab: 'field',
+      metric: fieldView.metric,
+      fault: fieldView.fault,
+      sample: fieldView.sample,
+    }
+  }, [appMode, fieldView])
+
+  // Debounced URL query sync via history.replaceState (~150ms)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      replaceWindowUrlState(currentUrlState)
+    }, URL_SYNC_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [currentUrlState])
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current)
+      }
+    }
+  }, [])
+
+  const handleShareView = useCallback(async () => {
+    replaceWindowUrlState(currentUrlState)
+    const shareUrl =
+      typeof window !== 'undefined'
+        ? buildShareUrl(window.location.href, currentUrlState)
+        : ''
+    if (!shareUrl) return
+
+    const copied = await copyTextToClipboard(shareUrl)
+    if (copied) {
+      setShareCopied(true)
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current)
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        setShareCopied(false)
+        copiedTimerRef.current = null
+      }, COPIED_RESET_MS)
+    }
+  }, [currentUrlState])
 
   const brandAndModeSwitch = (
     <>
@@ -63,6 +179,16 @@ export function App() {
           RF Simulator
         </button>
       </div>
+
+      <button
+        type="button"
+        id="btn-share-view"
+        className={`hw-btn hw-btn--sm share-view-btn ${shareCopied ? 'share-view-btn--copied' : ''}`}
+        onClick={() => void handleShareView()}
+        title="Copy shareable link to current view state"
+      >
+        {shareCopied ? 'Copied!' : 'Share View'}
+      </button>
     </>
   )
 
@@ -101,7 +227,12 @@ export function App() {
         </div>
       </header>
 
-      <FieldAnalyzer />
+      <FieldAnalyzer
+        initialMetric={initialUrlState.metric}
+        initialFault={initialUrlState.fault}
+        initialSample={initialUrlState.sample}
+        onViewStateChange={handleFieldViewChange}
+      />
     </div>
   )
 }

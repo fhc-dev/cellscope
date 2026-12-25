@@ -1,5 +1,7 @@
 # CellScope
 
+[![CI](https://github.com/fhc-dev/cellscope/actions/workflows/ci.yml/badge.svg)](https://github.com/fhc-dev/cellscope/actions/workflows/ci.yml)
+
 **Field Drive-Test Log Analyzer, Automated RF Fault Diagnostics & 3GPP 5G/LTE Handover Instrument**
 
 Live Demo: **[fhc-dev.github.io/cellscope](https://fhc-dev.github.io/cellscope/)**
