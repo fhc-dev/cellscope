@@ -8,6 +8,7 @@ import {
 } from 'react'
 import {
   BAND_PRESETS,
+  getDefaultBeamwidthDeg,
   measureAllCells,
   type CellMeasurement,
   type CellTower,
@@ -618,7 +619,7 @@ export function RfCanvas({
       ctx.restore()
     })
 
-    // 6. Cell Towers (Draggable)
+    // 6. Cell Towers (Draggable) with directional sector boresight & 3 dB beamwidth arc
     towers.forEach((tower) => {
       const { sx, sy } = worldToScreen(tower.x, tower.y)
       const isServing = tower.id === servingTowerId
@@ -627,6 +628,87 @@ export function RfCanvas({
       const housingR = isCompact ? 8.5 : 12
 
       ctx.save()
+
+      // Directional sector 3 dB beamwidth arc + dashed boresight arrow
+      if ((tower.antennaPattern ?? 'omni') === 'sector') {
+        const azRad = ((tower.azimuthDeg ?? 0) * Math.PI) / 180
+        const bwDeg = tower.beamwidthDeg ?? getDefaultBeamwidthDeg(tower.band)
+        const halfBwRad = ((bwDeg / 2) * Math.PI) / 180
+        const arcR = isCompact ? 26 : 42
+        const arrowLen = isCompact ? 31 : 50
+        const sectorStroke = isServing
+          ? linkState === 'RLF_DROP'
+            ? 'rgba(239, 68, 68, 0.55)'
+            : 'rgba(34, 211, 238, 0.55)'
+          : 'rgba(245, 158, 11, 0.5)'
+        const sectorFill = isServing
+          ? linkState === 'RLF_DROP'
+            ? 'rgba(239, 68, 68, 0.08)'
+            : 'rgba(34, 211, 238, 0.08)'
+          : 'rgba(245, 158, 11, 0.07)'
+
+        // Translucent 3 dB sector wedge
+        ctx.fillStyle = sectorFill
+        ctx.beginPath()
+        ctx.moveTo(sx, sy)
+        ctx.arc(sx, sy, arcR, azRad - halfBwRad, azRad + halfBwRad)
+        ctx.closePath()
+        ctx.fill()
+
+        // Crisp 3 dB beamwidth boundary lines + arc
+        ctx.strokeStyle = sectorStroke
+        ctx.lineWidth = 1
+        ctx.beginPath()
+        ctx.moveTo(sx, sy)
+        ctx.lineTo(
+          sx + Math.cos(azRad - halfBwRad) * arcR,
+          sy + Math.sin(azRad - halfBwRad) * arcR,
+        )
+        ctx.moveTo(sx, sy)
+        ctx.lineTo(
+          sx + Math.cos(azRad + halfBwRad) * arcR,
+          sy + Math.sin(azRad + halfBwRad) * arcR,
+        )
+        ctx.stroke()
+
+        ctx.beginPath()
+        ctx.arc(sx, sy, arcR, azRad - halfBwRad, azRad + halfBwRad)
+        ctx.stroke()
+
+        // Dashed boresight arrow
+        const tipX = sx + Math.cos(azRad) * arrowLen
+        const tipY = sy + Math.sin(azRad) * arrowLen
+        ctx.strokeStyle = isServing ? '#22d3ee' : '#f59e0b'
+        ctx.globalAlpha = 0.78
+        ctx.lineWidth = 1.25
+        ctx.setLineDash([3, 3])
+        ctx.beginPath()
+        ctx.moveTo(
+          sx + Math.cos(azRad) * (housingR + 2),
+          sy + Math.sin(azRad) * (housingR + 2),
+        )
+        ctx.lineTo(tipX, tipY)
+        ctx.stroke()
+        ctx.setLineDash([])
+
+        // Geometric arrowhead at boresight tip
+        const headLen = isCompact ? 4.5 : 6
+        const headSpread = 0.48
+        ctx.fillStyle = isServing ? '#22d3ee' : '#f59e0b'
+        ctx.beginPath()
+        ctx.moveTo(tipX, tipY)
+        ctx.lineTo(
+          tipX - Math.cos(azRad - headSpread) * headLen,
+          tipY - Math.sin(azRad - headSpread) * headLen,
+        )
+        ctx.lineTo(
+          tipX - Math.cos(azRad + headSpread) * headLen,
+          tipY - Math.sin(azRad + headSpread) * headLen,
+        )
+        ctx.closePath()
+        ctx.fill()
+        ctx.globalAlpha = 1
+      }
 
       // Selection ring
       if (isSelected) {

@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import {
   BAND_PRESETS,
   DEFAULT_HANDOVER_CONFIG,
+  computeAntennaGainLossDb,
   computeTowerRsrp,
   createInitialHandoverState,
+  estimateThroughputMbps,
   measureAllCells,
   rayIntersectsObstacle,
   segmentsIntersect,
@@ -42,6 +44,7 @@ function makeMeasurement(
     distanceM: 100,
     pathLossDb: 90,
     wallLossDb: 0,
+    antennaLossDb: 0,
     intersectedObstacles: 0,
     rsrpDbm,
     sinrDb,
@@ -417,3 +420,85 @@ describe('3GPP Event A3 Handover, Ping-Pong, and RLF State Machine', () => {
     expect(state.servingTowerId).toBe('t2')
   })
 })
+
+describe('Directional Sector Antenna Pattern (3GPP TR 38.901)', () => {
+  it('returns 0 dB loss for omni towers at every angle', () => {
+    const omni = makeTower({ x: 200, y: 200, antennaPattern: 'omni' })
+    expect(computeAntennaGainLossDb(omni, { x: 300, y: 200 })).toBe(0)
+    expect(computeAntennaGainLossDb(omni, { x: 100, y: 200 })).toBe(0)
+    expect(computeAntennaGainLossDb(omni, { x: 200, y: 300 })).toBe(0)
+  })
+
+  it('applies 0 dB on boresight, ~3 dB at half-beamwidth, and clamps at frontToBackDb at 180 degrees', () => {
+    const sector = makeTower({
+      x: 200,
+      y: 200,
+      band: 'NR_SUB6_3500',
+      antennaPattern: 'sector',
+      azimuthDeg: 0, // East (+x)
+      beamwidthDeg: 120,
+      frontToBackDb: 22,
+    })
+
+    // On boresight (0 deg -> +x)
+    expect(computeAntennaGainLossDb(sector, { x: 350, y: 200 })).toBeCloseTo(
+      0,
+      5,
+    )
+
+    // At half-beamwidth (+60 deg and -60 deg) -> 12 * (60 / 120)^2 = 3.0 dB
+    const halfBwRad = (60 * Math.PI) / 180
+    const ptPlus = {
+      x: 200 + Math.cos(halfBwRad) * 150,
+      y: 200 + Math.sin(halfBwRad) * 150,
+    }
+    const ptMinus = {
+      x: 200 + Math.cos(-halfBwRad) * 150,
+      y: 200 + Math.sin(-halfBwRad) * 150,
+    }
+    expect(computeAntennaGainLossDb(sector, ptPlus)).toBeCloseTo(3.0, 5)
+    expect(computeAntennaGainLossDb(sector, ptMinus)).toBeCloseTo(3.0, 5)
+
+    // Directly behind antenna (180 deg -> -x) -> clamped to frontToBackDb (22 dB)
+    expect(computeAntennaGainLossDb(sector, { x: 50, y: 200 })).toBeCloseTo(
+      22,
+      5,
+    )
+
+    // Verify RSRP directly reflects the directional back-lobe null
+    const frontRsrp = computeTowerRsrp(sector, { x: 350, y: 200 }, []).rsrpDbm
+    const backRsrp = computeTowerRsrp(sector, { x: 50, y: 200 }, []).rsrpDbm
+    expect(frontRsrp - backRsrp).toBeCloseTo(22, 5)
+  })
+})
+
+describe('SINR-Based DL Throughput Estimation', () => {
+  it('returns 0 Mbps on RLF_DROP or SINR below -6 dB', () => {
+    expect(estimateThroughputMbps(20, 'NR_SUB6_3500', 'RLF_DROP')).toBe(0)
+    expect(estimateThroughputMbps(25, 'NR_MMWAVE_28000', 'RLF_DROP')).toBe(0)
+    expect(estimateThroughputMbps(-6.1, 'NR_SUB6_3500', 'CONNECTED')).toBe(0)
+    expect(estimateThroughputMbps(-10, 'LTE_700', 'CONNECTED')).toBe(0)
+  })
+
+  it('scales monotonically with SINR and caps at band max spectral efficiency', () => {
+    const bands = ['LTE_700', 'NR_SUB6_3500', 'NR_MMWAVE_28000'] as const
+
+    for (const band of bands) {
+      const preset = BAND_PRESETS[band]
+      const sinrs = [-5, 0, 5, 10, 15, 22]
+      let prev = -1
+      for (const s of sinrs) {
+        const mbps = estimateThroughputMbps(s, band, 'CONNECTED')
+        expect(mbps).toBeGreaterThan(prev)
+        prev = mbps
+      }
+
+      // Extremely high SINR caps at bandwidthMhz * maxSpectralEffBpsHz
+      const capped = estimateThroughputMbps(45, band, 'CONNECTED')
+      const expectedCap =
+        Math.round(preset.bandwidthMhz * preset.maxSpectralEffBpsHz * 10) / 10
+      expect(capped).toBeCloseTo(expectedCap, 1)
+    }
+  })
+})
+

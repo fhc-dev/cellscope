@@ -1,6 +1,10 @@
 import {
   BAND_LIST,
   BAND_PRESETS,
+  DEFAULT_FRONT_TO_BACK_DB,
+  estimateThroughputMbps,
+  getDefaultBeamwidthDeg,
+  type AntennaPattern,
   type BandId,
   type CellMeasurement,
   type CellTower,
@@ -9,14 +13,18 @@ import {
   type Point2D,
 } from '../lib/rfEngine'
 
+export type TowerUpdatePatch = Partial<
+  Pick<
+    CellTower,
+    'band' | 'txPowerDbm' | 'antennaPattern' | 'azimuthDeg' | 'beamwidthDeg'
+  >
+>
+
 interface ControlRailProps {
   towers: readonly CellTower[]
   selectedTowerId: string | null
   onSelectTower: (towerId: string) => void
-  onUpdateTower: (
-    towerId: string,
-    patch: Partial<Pick<CellTower, 'band' | 'txPowerDbm'>>,
-  ) => void
+  onUpdateTower: (towerId: string, patch: TowerUpdatePatch) => void
   serving: CellMeasurement | null
   bestNeighbor: CellMeasurement | null
   linkState: LinkState
@@ -34,6 +42,7 @@ interface ControlRailProps {
     neighborPci: number | null
     neighborRsrpDbm: number | null
     sinrDb: number
+    throughputMbps: number
     linkState: LinkState
   } | null
 }
@@ -49,6 +58,13 @@ function getSinrColorClass(sinrDb: number): string {
   if (sinrDb < 0) return 'val-red'
   if (sinrDb < 8) return 'val-amber'
   if (sinrDb < 16) return 'val-green'
+  return 'val-cyan'
+}
+
+function getThroughputColorClass(mbps: number): string {
+  if (mbps <= 0) return 'val-red'
+  if (mbps < 45) return 'val-amber'
+  if (mbps < 250) return 'val-green'
   return 'val-cyan'
 }
 
@@ -73,6 +89,14 @@ export function ControlRail({
   const selectedTower =
     towers.find((t) => t.id === selectedTowerId) ?? towers[0] ?? null
   const selectedBand = selectedTower ? BAND_PRESETS[selectedTower.band] : null
+  const selectedPattern: AntennaPattern =
+    selectedTower?.antennaPattern ?? 'omni'
+  const selectedAzimuth = Math.round(selectedTower?.azimuthDeg ?? 0)
+  const selectedBeamwidth = selectedTower
+    ? (selectedTower.beamwidthDeg ?? getDefaultBeamwidthDeg(selectedTower.band))
+    : 120
+  const selectedFrontToBack =
+    selectedTower?.frontToBackDb ?? DEFAULT_FRONT_TO_BACK_DB
 
   const activeLinkState =
     isReplayMode && replaySample ? replaySample.linkState : linkState
@@ -90,6 +114,12 @@ export function ControlRail({
     isReplayMode && replaySample
       ? replaySample.sinrDb
       : (serving?.sinrDb ?? -20)
+  const displayThroughputMbps =
+    isReplayMode && replaySample
+      ? replaySample.throughputMbps
+      : serving
+        ? estimateThroughputMbps(serving.sinrDb, serving.band, activeLinkState)
+        : 0
   const displayNeighborPci =
     isReplayMode && replaySample
       ? replaySample.neighborPci
@@ -153,16 +183,27 @@ export function ControlRail({
             </div>
           </div>
 
-          <div className="metric-cell metric-cell--wide">
-            <span className="metric-label">
+          <div className="metric-cell">
+            <div className="metric-label">DL Throughput</div>
+            <div
+              id="telemetry-dl-throughput"
+              className={`metric-value ${getThroughputColorClass(displayThroughputMbps)}`}
+            >
+              {displayThroughputMbps.toFixed(1)}
+              <span className="metric-unit">Mbps</span>
+            </div>
+          </div>
+
+          <div className="metric-cell">
+            <div className="metric-label">
               Best Neighbor{' '}
-              {displayNeighborPci !== null ? `(PCI-${displayNeighborPci})` : ''}
-            </span>
-            <span className="metric-value metric-value--sm val-amber">
+              {displayNeighborPci !== null ? `(${displayNeighborPci})` : ''}
+            </div>
+            <div className="metric-value metric-value--sm val-amber">
               {displayNeighborRsrp !== null
                 ? `${displayNeighborRsrp.toFixed(1)} dBm`
                 : '—'}
-            </span>
+            </div>
           </div>
 
           <div className="metric-cell metric-cell--wide">
@@ -367,6 +408,7 @@ export function ControlRail({
                   onUpdateTower(selectedTower.id, {
                     band: band.id as BandId,
                     txPowerDbm: band.defaultTxPowerDbm,
+                    beamwidthDeg: getDefaultBeamwidthDeg(band.id as BandId),
                   })
                 }
               >
@@ -375,37 +417,112 @@ export function ControlRail({
             ))}
           </div>
 
-          <label className="slider-field" htmlFor="slider-tx-power">
-            <div className="slider-header">
-              <span className="slider-name">Tx Power (PCI-{selectedTower.pci})</span>
-              <span className="slider-val">{selectedTower.txPowerDbm} dBm</span>
+          {/* Antenna Pattern [ Omni | Sector ] */}
+          <div className="pattern-row">
+            <span className="slider-name">Antenna</span>
+            <div
+              className="pattern-switcher"
+              role="group"
+              aria-label="Antenna Pattern"
+            >
+              <button
+                type="button"
+                id="pattern-btn-omni"
+                className={`band-btn ${selectedPattern === 'omni' ? 'band-btn--active' : ''}`}
+                disabled={isReplayMode}
+                onClick={() =>
+                  onUpdateTower(selectedTower.id, { antennaPattern: 'omni' })
+                }
+              >
+                Omni
+              </button>
+              <button
+                type="button"
+                id="pattern-btn-sector"
+                className={`band-btn ${selectedPattern === 'sector' ? 'band-btn--active' : ''}`}
+                disabled={isReplayMode}
+                onClick={() =>
+                  onUpdateTower(selectedTower.id, {
+                    antennaPattern: 'sector',
+                    azimuthDeg: selectedTower.azimuthDeg ?? 0,
+                    beamwidthDeg:
+                      selectedTower.beamwidthDeg ??
+                      getDefaultBeamwidthDeg(selectedTower.band),
+                  })
+                }
+              >
+                Sector
+              </button>
             </div>
-            <input
-              id="slider-tx-power"
-              type="range"
-              className="hw-range"
-              min={20}
-              max={50}
-              step={1}
-              value={selectedTower.txPowerDbm}
-              disabled={isReplayMode}
-              onChange={(e) =>
-                onUpdateTower(selectedTower.id, {
-                  txPowerDbm: Number(e.target.value),
-                })
-              }
-            />
-          </label>
+          </div>
+
+          <div className="control-list">
+            {selectedPattern === 'sector' && (
+              <label className="slider-field" htmlFor="slider-azimuth">
+                <div className="slider-header">
+                  <span className="slider-name">
+                    Azimuth{' '}
+                    <span
+                      className="mono"
+                      style={{ fontSize: 10, color: '#8b95a5' }}
+                    >
+                      (BW {selectedBeamwidth}° · F/B {selectedFrontToBack}dB)
+                    </span>
+                  </span>
+                  <span className="slider-val val-cyan">{selectedAzimuth}°</span>
+                </div>
+                <input
+                  id="slider-azimuth"
+                  type="range"
+                  className="hw-range"
+                  min={0}
+                  max={359}
+                  step={5}
+                  value={selectedAzimuth}
+                  disabled={isReplayMode}
+                  onChange={(e) =>
+                    onUpdateTower(selectedTower.id, {
+                      azimuthDeg: Number(e.target.value),
+                    })
+                  }
+                />
+              </label>
+            )}
+
+            <label className="slider-field" htmlFor="slider-tx-power">
+              <div className="slider-header">
+                <span className="slider-name">
+                  Tx Power (PCI-{selectedTower.pci})
+                </span>
+                <span className="slider-val">{selectedTower.txPowerDbm} dBm</span>
+              </div>
+              <input
+                id="slider-tx-power"
+                type="range"
+                className="hw-range"
+                min={20}
+                max={50}
+                step={1}
+                value={selectedTower.txPowerDbm}
+                disabled={isReplayMode}
+                onChange={(e) =>
+                  onUpdateTower(selectedTower.id, {
+                    txPowerDbm: Number(e.target.value),
+                  })
+                }
+              />
+            </label>
+          </div>
 
           <div className="rf-spec-row">
             <div className="spec-chip">
-              <div className="spec-chip__k">PL0 (1m)</div>
-              <div className="spec-chip__v">{selectedBand.pl0Db} dB</div>
+              <div className="spec-chip__k">BW</div>
+              <div className="spec-chip__v">{selectedBand.bandwidthMhz} MHz</div>
             </div>
             <div className="spec-chip">
-              <div className="spec-chip__k">Exp n</div>
+              <div className="spec-chip__k">PL0 / n</div>
               <div className="spec-chip__v">
-                {selectedBand.pathLossExponent.toFixed(2)}
+                {selectedBand.pl0Db}/{selectedBand.pathLossExponent.toFixed(1)}
               </div>
             </div>
             <div className="spec-chip">

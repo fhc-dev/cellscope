@@ -814,6 +814,24 @@ body,
   font-weight: 600;
 }
 
+.pattern-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 9px;
+}
+
+.pattern-switcher {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 148px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 2px;
+  background: var(--bg-inset);
+  overflow: hidden;
+}
+
 .rf-spec-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -843,7 +861,7 @@ body,
 }
 
 /* ============================================================
-   BOTTOM TELEMETRY OSCILLOSCOPE & EVENT LOG
+   BOTTOM TELEMETRY OSCILLOSCOPE, KPI A/B COMPARE & EVENT LOG
    ============================================================ */
 .telemetry-strip {
   display: grid;
@@ -867,8 +885,8 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  height: 28px;
-  padding: 0 12px;
+  min-height: 30px;
+  padding: 0 10px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border-hairline);
   flex-shrink: 0;
@@ -880,6 +898,219 @@ body,
   letter-spacing: 0.09em;
   text-transform: uppercase;
   color: var(--text-muted);
+}
+
+/* Bottom Dock Tabs [ Oscilloscope | KPI & A/B Compare ] */
+.dock-tabs {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-hairline);
+  border-radius: 2px;
+  background: var(--bg-inset);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.dock-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border: none;
+  border-right: 1px solid var(--border-hairline);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dock-tab:last-child {
+  border-right: none;
+}
+
+.dock-tab:hover {
+  color: var(--text-primary);
+}
+
+.dock-tab--active {
+  background: #1d2530;
+  color: var(--sig-cyan);
+}
+
+.dock-tab__pin {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: var(--sig-amber);
+}
+
+.kpi-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kpi-base-tag {
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kpi-pane-body {
+  flex: 1;
+  min-height: 0;
+  padding: 10px 12px;
+  background: var(--bg-chassis);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.kpi-summary-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kpi-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.kpi-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 8px 9px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-hairline);
+  border-radius: 2px;
+}
+
+.kpi-card__label {
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.kpi-card__val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.kpi-hint-bar {
+  padding: 6px 9px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-hairline);
+  border-radius: 2px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.kpi-hint-bar strong {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+/* KPI A/B Comparison Grid */
+.kpi-ab-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.kpi-ab-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.kpi-ab-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-hairline);
+  border-radius: 2px;
+}
+
+.kpi-ab-cell__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.kpi-ab-cell__vals {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.kpi-ab-base {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.kpi-ab-arrow {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.kpi-ab-curr {
+  color: var(--text-primary);
+}
+
+.kpi-delta {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 2px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.kpi-delta--good {
+  color: var(--sig-green);
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.kpi-delta--bad {
+  color: var(--sig-red);
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.kpi-delta--neutral {
+  color: var(--text-muted);
+  background: var(--bg-inset);
+  border-color: var(--border-hairline);
 }
 
 .scope-legend {
@@ -1158,7 +1389,31 @@ body,
   .scope-pane {
     border-right: none;
     border-bottom: 1px solid var(--border-hairline);
-    height: 210px;
+    min-height: 210px;
+    height: auto;
+  }
+
+  .scope-canvas-wrap {
+    height: 180px;
+    flex: none;
+  }
+
+  .pane-header {
+    flex-wrap: wrap;
+    padding: 5px 10px;
+    gap: 6px;
+  }
+
+  .kpi-cards-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .kpi-ab-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kpi-base-tag {
+    display: none;
   }
 
   .event-pane {
@@ -1199,5 +1454,13 @@ body,
 
   .canvas-meta-right {
     display: none;
+  }
+
+  .kpi-cards-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kpi-ab-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

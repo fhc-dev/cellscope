@@ -6,6 +6,7 @@ import {
 } from '../csvTelemetry'
 import {
   createInitialHandoverState,
+  estimateThroughputMbps,
   measureAllCells,
   sampleRoutePoint,
   stepHandoverMachine,
@@ -51,6 +52,7 @@ function simulateScenario(
       events.push(step.event)
     }
 
+    const sinrDb = step.serving?.sinrDb ?? -20
     samples.push({
       timeS: tMs / 1000,
       ueX: pos.x,
@@ -60,7 +62,10 @@ function simulateScenario(
       servingRsrpDbm: step.serving?.rsrpDbm ?? -140,
       neighborPci: step.bestNeighbor?.pci ?? null,
       neighborRsrpDbm: step.bestNeighbor?.rsrpDbm ?? null,
-      sinrDb: step.serving?.sinrDb ?? -20,
+      sinrDb,
+      throughputMbps: step.serving
+        ? estimateThroughputMbps(sinrDb, step.serving.band, state.linkState)
+        : 0,
       linkState: state.linkState,
       event: step.event?.type ?? null,
     })
@@ -120,7 +125,7 @@ describe('Built-in Drive-Test Scenarios', () => {
 })
 
 describe('CSV Telemetry Export & Import', () => {
-  it('exports exact schema and round-trips samples and events faithfully', () => {
+  it('exports exact schema including throughput_mbps and round-trips samples and events faithfully', () => {
     const scenario = SCENARIOS[0]
     const { samples, events } = simulateScenario(scenario, undefined, 200)
 
@@ -138,5 +143,23 @@ describe('CSV Telemetry Export & Import', () => {
       samples[0].servingRsrpDbm,
       1,
     )
+    expect(parsed.samples[0].throughputMbps).toBeCloseTo(
+      samples[0].throughputMbps,
+      1,
+    )
+  })
+
+  it('imports legacy v1 CSV files lacking throughput_mbps without errors', () => {
+    const v1Csv = [
+      'time_s,ue_x,ue_y,serving_pci,serving_rsrp_dbm,neighbor_pci,neighbor_rsrp_dbm,sinr_db,event',
+      '0.000,100.00,200.00,101,-85.00,102,-102.00,14.50,',
+      '1.000,150.00,200.00,101,-115.00,102,-114.00,-8.00,RLF_CALL_DROP',
+    ].join('\n')
+
+    const parsed = parseTelemetryCsv(v1Csv)
+    expect(parsed.errors).toEqual([])
+    expect(parsed.samples.length).toBe(2)
+    expect(parsed.samples[0].throughputMbps).toBeGreaterThan(0)
+    expect(parsed.samples[1].throughputMbps).toBe(0)
   })
 })
