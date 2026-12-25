@@ -7,6 +7,7 @@ import {
   type ChangeEvent,
 } from 'react'
 import { ControlRail, type TowerUpdatePatch } from './components/ControlRail'
+import { FieldAnalyzer } from './components/FieldAnalyzer'
 import { RfCanvas, type HeatmapMode } from './components/RfCanvas'
 import { TelemetryStrip } from './components/TelemetryStrip'
 import {
@@ -101,7 +102,10 @@ function buildInitialSimulation(scenarioId: string) {
   }
 }
 
+export type AppMode = 'field' | 'simulator'
+
 export function App() {
+  const [appMode, setAppMode] = useState<AppMode>('field')
   const initial = useMemo(() => buildInitialSimulation(SCENARIOS[0].id), [])
 
   const [scenarioId, setScenarioId] = useState<string>(initial.scenario.id)
@@ -323,9 +327,9 @@ export function App() {
     [],
   )
 
-  // Deterministic fixed-timestep rAF simulation loop
+  // Deterministic fixed-timestep rAF simulation loop (runs only while RF Simulator mode is active)
   useEffect(() => {
-    if (!isPlaying) return
+    if (!isPlaying || appMode !== 'simulator') return
 
     let rafId = 0
     let lastFrameMs = performance.now()
@@ -434,7 +438,7 @@ export function App() {
 
     rafId = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(rafId)
-  }, [isPlaying, activeScenario.durationS])
+  }, [isPlaying, appMode, activeScenario.durationS])
 
   const handleTogglePlay = () => {
     const totalMs = durationS * 1000
@@ -553,7 +557,9 @@ export function App() {
     : (liveBestNeighbor?.towerId ?? null)
 
   return (
-    <div className="instrument-shell">
+    <div
+      className={`instrument-shell ${appMode === 'field' ? 'instrument-shell--field' : ''}`}
+    >
       {/* Top Compact Instrument Bar */}
       <header className="instrument-topbar">
         <div className="topbar-left">
@@ -580,179 +586,227 @@ export function App() {
               </svg>
             </span>
             <h1 className="brand-title">CellScope</h1>
-            <span className="brand-rev">RF-v3</span>
+            <span className="brand-rev">RF-v4</span>
           </div>
 
           <div className="topbar-divider" />
 
-          <div className="scenario-picker">
-            <label htmlFor="scenario-select" className="field-label-inline">
-              Scenario
-            </label>
-            <select
-              id="scenario-select"
-              className="instrument-select"
-              value={scenarioId}
-              onChange={(e) => loadScenario(e.target.value, true)}
+          {/* Clean Top-Bar Mode Switch: Field Analyzer (default) | RF Simulator */}
+          <div
+            className="mode-switch"
+            role="tablist"
+            aria-label="Instrument Mode"
+          >
+            <button
+              type="button"
+              id="mode-btn-field"
+              role="tab"
+              aria-selected={appMode === 'field'}
+              className={`mode-switch__btn ${appMode === 'field' ? 'mode-switch__btn--active' : ''}`}
+              onClick={() => setAppMode('field')}
             >
-              {SCENARIOS.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.shortTag})
-                </option>
-              ))}
-            </select>
+              Field Analyzer
+            </button>
+            <button
+              type="button"
+              id="mode-btn-simulator"
+              role="tab"
+              aria-selected={appMode === 'simulator'}
+              className={`mode-switch__btn ${appMode === 'simulator' ? 'mode-switch__btn--active' : ''}`}
+              onClick={() => setAppMode('simulator')}
+            >
+              RF Simulator
+            </button>
           </div>
 
-          {csvReplay && (
-            <div className="replay-pill">
-              <span>CSV REPLAY: {csvReplay.filename}</span>
-              <button
-                type="button"
-                className="hw-btn hw-btn--sm hw-btn--warn"
-                onClick={() => {
-                  setCsvReplay(null)
-                  setCsvNotice(null)
-                  resetRunOnCurrentGeometry(false)
-                }}
-              >
-                Exit
-              </button>
-            </div>
+          {appMode === 'simulator' && (
+            <>
+              <div className="topbar-divider" />
+
+              <div className="scenario-picker">
+                <label htmlFor="scenario-select" className="field-label-inline">
+                  Scenario
+                </label>
+                <select
+                  id="scenario-select"
+                  className="instrument-select"
+                  value={scenarioId}
+                  onChange={(e) => loadScenario(e.target.value, true)}
+                >
+                  {SCENARIOS.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.shortTag})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {csvReplay && (
+                <div className="replay-pill">
+                  <span>CSV REPLAY: {csvReplay.filename}</span>
+                  <button
+                    type="button"
+                    className="hw-btn hw-btn--sm hw-btn--warn"
+                    onClick={() => {
+                      setCsvReplay(null)
+                      setCsvNotice(null)
+                      resetRunOnCurrentGeometry(false)
+                    }}
+                  >
+                    Exit
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
 
-        <div className="topbar-controls">
-          <div className="sim-clock" aria-label="Simulation Time">
-            <span className="sim-clock-label">T</span>
-            <span>
-              {(simTimeMs / 1000).toFixed(2)}s / {durationS.toFixed(0)}s
-            </span>
+        {appMode === 'field' ? (
+          <div className="topbar-field-status mono">
+            <span>G-NETTRACK / CSV FAULT DIAGNOSTICS</span>
+            <span>·</span>
+            <span className="val-green">LOCAL ENGINE</span>
           </div>
+        ) : (
+          <div className="topbar-controls">
+            <div className="sim-clock" aria-label="Simulation Time">
+              <span className="sim-clock-label">T</span>
+              <span>
+                {(simTimeMs / 1000).toFixed(2)}s / {durationS.toFixed(0)}s
+              </span>
+            </div>
 
-          <button
-            type="button"
-            id="btn-play-pause"
-            className={`hw-btn ${isPlaying ? 'hw-btn--active' : ''}`}
-            onClick={handleTogglePlay}
-          >
-            {isPlaying ? 'Pause' : 'Play'}
-          </button>
+            <button
+              type="button"
+              id="btn-play-pause"
+              className={`hw-btn ${isPlaying ? 'hw-btn--active' : ''}`}
+              onClick={handleTogglePlay}
+            >
+              {isPlaying ? 'Pause' : 'Play'}
+            </button>
 
-          <button
-            type="button"
-            id="btn-reset"
-            className="hw-btn"
-            onClick={() => resetRunOnCurrentGeometry(false)}
-            title="Reset drive-test run keeping current tower & A3 settings"
-          >
-            Reset
-          </button>
+            <button
+              type="button"
+              id="btn-reset"
+              className="hw-btn"
+              onClick={() => resetRunOnCurrentGeometry(false)}
+              title="Reset drive-test run keeping current tower & A3 settings"
+            >
+              Reset
+            </button>
 
-          <button
-            type="button"
-            id="btn-export-csv"
-            className="hw-btn"
-            onClick={handleExportCsv}
-          >
-            Export CSV
-          </button>
+            <button
+              type="button"
+              id="btn-export-csv"
+              className="hw-btn"
+              onClick={handleExportCsv}
+            >
+              Export CSV
+            </button>
 
-          <button
-            type="button"
-            id="btn-import-csv"
-            className="hw-btn"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            Import CSV
-          </button>
+            <button
+              type="button"
+              id="btn-import-csv"
+              className="hw-btn"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              Import CSV
+            </button>
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".csv,text/csv"
-            className="hidden-file-input"
-            onChange={handleImportCsvFile}
-          />
-        </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden-file-input"
+              onChange={handleImportCsvFile}
+            />
+          </div>
+        )}
       </header>
 
-      {csvNotice && (
-        <div className="csv-banner" role="alert">
-          <span>{csvNotice}</span>
-          <button
-            type="button"
-            className="hw-btn hw-btn--sm"
-            onClick={() => setCsvNotice(null)}
-          >
-            Dismiss
-          </button>
-        </div>
+      {appMode === 'field' ? (
+        <FieldAnalyzer />
+      ) : (
+        <>
+          {csvNotice && (
+            <div className="csv-banner" role="alert">
+              <span>{csvNotice}</span>
+              <button
+                type="button"
+                className="hw-btn hw-btn--sm"
+                onClick={() => setCsvNotice(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {/* Middle Workspace: 2D RF Canvas + Right Inspector Rail */}
+          <main className="workspace-middle">
+            <RfCanvas
+              towers={towers}
+              obstacles={obstacles}
+              route={route}
+              uePosition={effectiveUePosition}
+              servingTowerId={servingTowerIdForCanvas}
+              bestNeighborId={bestNeighborIdForCanvas}
+              measurements={liveMeasurements}
+              linkState={
+                csvReplay && activeReplaySample
+                  ? activeReplaySample.linkState
+                  : hoState.linkState
+              }
+              rlfThresholdDbm={config.rlfThresholdDbm}
+              heatmapMode={heatmapMode}
+              onHeatmapModeChange={setHeatmapMode}
+              selectedTowerId={selectedTowerId}
+              onSelectTower={setSelectedTowerId}
+              onMoveTower={handleMoveTower}
+              onMoveObstacle={handleMoveObstacle}
+              onMoveUe={handleMoveUe}
+              isReplayMode={csvReplay !== null}
+              replayTrail={replayTrail}
+            />
+
+            <ControlRail
+              towers={towers}
+              selectedTowerId={selectedTowerId}
+              onSelectTower={setSelectedTowerId}
+              onUpdateTower={handleUpdateTower}
+              serving={liveServing}
+              bestNeighbor={liveBestNeighbor}
+              linkState={hoState.linkState}
+              uePosition={effectiveUePosition}
+              a3TimerMs={hoState.a3TimerMs}
+              rlfTimerMs={hoState.rlfTimerMs}
+              config={config}
+              onConfigChange={handleConfigChange}
+              playbackSpeed={playbackSpeed}
+              onPlaybackSpeedChange={setPlaybackSpeed}
+              isReplayMode={csvReplay !== null}
+              replaySample={activeReplaySample}
+            />
+          </main>
+
+          {/* Bottom Oscilloscope / KPI & A/B Compare / L3 RRC Trace & Event Log Strip */}
+          <TelemetryStrip
+            samples={replayVisibleSamples}
+            events={replayVisibleEvents}
+            rrcMessages={rrcMessages}
+            scenarioId={scenarioId}
+            rlfThresholdDbm={config.rlfThresholdDbm}
+            durationS={durationS}
+            currentTimeS={simTimeMs / 1000}
+            isPlaying={isPlaying}
+            highlightedTimeS={highlightedTimeS}
+            onHighlightTime={setHighlightedTimeS}
+            currentKpi={currentKpi}
+            baselineKpi={baselineKpi}
+            onPinBaseline={() => setBaselineKpi(currentKpi)}
+            onClearBaseline={() => setBaselineKpi(null)}
+          />
+        </>
       )}
-
-      {/* Middle Workspace: 2D RF Canvas + Right Inspector Rail */}
-      <main className="workspace-middle">
-        <RfCanvas
-          towers={towers}
-          obstacles={obstacles}
-          route={route}
-          uePosition={effectiveUePosition}
-          servingTowerId={servingTowerIdForCanvas}
-          bestNeighborId={bestNeighborIdForCanvas}
-          measurements={liveMeasurements}
-          linkState={
-            csvReplay && activeReplaySample
-              ? activeReplaySample.linkState
-              : hoState.linkState
-          }
-          rlfThresholdDbm={config.rlfThresholdDbm}
-          heatmapMode={heatmapMode}
-          onHeatmapModeChange={setHeatmapMode}
-          selectedTowerId={selectedTowerId}
-          onSelectTower={setSelectedTowerId}
-          onMoveTower={handleMoveTower}
-          onMoveObstacle={handleMoveObstacle}
-          onMoveUe={handleMoveUe}
-          isReplayMode={csvReplay !== null}
-          replayTrail={replayTrail}
-        />
-
-        <ControlRail
-          towers={towers}
-          selectedTowerId={selectedTowerId}
-          onSelectTower={setSelectedTowerId}
-          onUpdateTower={handleUpdateTower}
-          serving={liveServing}
-          bestNeighbor={liveBestNeighbor}
-          linkState={hoState.linkState}
-          uePosition={effectiveUePosition}
-          a3TimerMs={hoState.a3TimerMs}
-          rlfTimerMs={hoState.rlfTimerMs}
-          config={config}
-          onConfigChange={handleConfigChange}
-          playbackSpeed={playbackSpeed}
-          onPlaybackSpeedChange={setPlaybackSpeed}
-          isReplayMode={csvReplay !== null}
-          replaySample={activeReplaySample}
-        />
-      </main>
-
-      {/* Bottom Oscilloscope / KPI & A/B Compare / L3 RRC Trace & Event Log Strip */}
-      <TelemetryStrip
-        samples={replayVisibleSamples}
-        events={replayVisibleEvents}
-        rrcMessages={rrcMessages}
-        scenarioId={scenarioId}
-        rlfThresholdDbm={config.rlfThresholdDbm}
-        durationS={durationS}
-        currentTimeS={simTimeMs / 1000}
-        isPlaying={isPlaying}
-        highlightedTimeS={highlightedTimeS}
-        onHighlightTime={setHighlightedTimeS}
-        currentKpi={currentKpi}
-        baselineKpi={baselineKpi}
-        onPinBaseline={() => setBaselineKpi(currentKpi)}
-        onClearBaseline={() => setBaselineKpi(null)}
-      />
     </div>
   )
 }
